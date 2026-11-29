@@ -40,7 +40,8 @@ public sealed class ParquetWriter : IDisposable
     internal readonly bool WritePageCrc;
     internal readonly ColumnChunkMetadata[] OpenRowGroupColumnMetadata;
     readonly RowGroupWriter _rowGroupWriter;
-    readonly List<ISerializedColumn> _serializedColumns;
+    readonly List<WeakReference<ISerializedColumn>> _serializedColumns;
+    int _serializedColumnsPruneThreshold = 16;
     internal BufferWriter SerializedRowGroupsMetadata;
     internal BufferWriter SerializedFileMetadata;
     internal long FileOffset;
@@ -180,7 +181,7 @@ public sealed class ParquetWriter : IDisposable
         var ordinal = GetColumnOrdinal(column);
         var retainedValues = _latestRowGroupValues?.GetValues<T>(checked((int)ordinal));
         var serialized = new SerializedColumn<T>(this, column, _options.InitialPageCapacity, retainedValues);
-        _serializedColumns.Add(serialized);
+        TrackSerializedColumn(serialized);
         return serialized;
     }
 
@@ -841,7 +842,23 @@ public sealed class ParquetWriter : IDisposable
         SerializedFileMetadata.Dispose();
         _rowGroupWriter.ReleaseBuffers();
         for (var i = 0; i < _serializedColumns.Count; i++)
-            _serializedColumns[i].ReleaseBuffers();
+            if (_serializedColumns[i].TryGetTarget(out var serialized))
+                serialized.ReleaseBuffers();
+    }
+
+    internal int TrackedSerializedColumnCount => _serializedColumns.Count;
+
+    // Columns are tracked weakly so that columns created per row group (e.g. through RowGroupWriter) can be
+    // collected once the caller drops them; only columns still alive at close have their buffers released here.
+    void TrackSerializedColumn(ISerializedColumn serialized)
+    {
+        if (_serializedColumns.Count >= _serializedColumnsPruneThreshold)
+        {
+            _serializedColumns.RemoveAll(static reference => !reference.TryGetTarget(out _));
+            _serializedColumnsPruneThreshold = Math.Max(16, _serializedColumns.Count * 2);
+        }
+
+        _serializedColumns.Add(new WeakReference<ISerializedColumn>(serialized));
     }
 
     void WriteFileHeader()
