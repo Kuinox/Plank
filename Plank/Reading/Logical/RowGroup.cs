@@ -247,12 +247,37 @@ public readonly struct RowGroup
         if (!resolution.IsSuccess)
             throw new NotSupportedException(resolution.ErrorMessage);
         if (resolution.PhysicalType == column.PhysicalType)
+        {
+            ValidateUnsignedIntegerLogicalType<T>(column);
             return;
+        }
         if (resolution.PhysicalType == ParquetPhysicalType.ByteArray && typeof(T) == typeof(byte[]) &&
             column.PhysicalType is ParquetPhysicalType.FixedLenByteArray or ParquetPhysicalType.Int96)
             return;
         throw new InvalidOperationException(
             $"Column '{column.Name}' has physical type {column.PhysicalType} and cannot be read as '{typeof(T)}'.");
+    }
+
+    // Unsigned CLR integers are decoded with an unchecked cast, so they are only exact for columns whose
+    // annotation guarantees the range: an unsigned 'Int' no wider than the CLR type.
+    static void ValidateUnsignedIntegerLogicalType<T>(Column column)
+    {
+        var target = Nullable.GetUnderlyingType(typeof(T)) ?? typeof(T);
+        int bitWidth;
+        if (target == typeof(byte))
+            bitWidth = 8;
+        else if (target == typeof(ushort))
+            bitWidth = 16;
+        else if (target == typeof(uint))
+            bitWidth = 32;
+        else if (target == typeof(ulong))
+            bitWidth = 64;
+        else
+            return;
+        if (column.LogicalType is LogicalType.Int { IsSigned: false } integer && integer.BitWidth <= bitWidth)
+            return;
+        throw new InvalidOperationException(
+            $"Column '{column.Name}' must declare logical type 'Int({bitWidth}, false)' or a narrower unsigned 'Int' to be read as '{typeof(T)}'.");
     }
 
     static void ValidateTemporalLogicalType(Column column, Type type)

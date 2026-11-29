@@ -45,8 +45,10 @@ Plank validates that the selected options are compatible with the property type.
 | C# type | Parquet type |
 | --- | --- |
 | `bool` | `Boolean` |
-| `byte`, `ushort`, `int`, `uint` | `Int32` |
-| `long`, `ulong` | `Int64` |
+| `int` | `Int32` |
+| `byte`, `ushort`, `uint` | `Int32` with unsigned `Int` (8, 16, 32 bits) |
+| `long` | `Int64` |
+| `ulong` | `Int64` with unsigned `Int` (64 bits) |
 | `float` | `Float` |
 | `double` | `Double` |
 | `decimal` | `FixedLenByteArray` with `Decimal` |
