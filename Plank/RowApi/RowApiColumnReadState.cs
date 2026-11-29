@@ -42,6 +42,16 @@ abstract class RowApiColumnReadState : IDisposable
 
     internal int BufferedValueCount;
 
+    // Copies everything schema binding decides for this column, so that another state of the same descriptor
+    // (the read-ahead states) decodes the file exactly like this one.
+    internal void CopyBindingFrom(RowApiColumnReadState source)
+    {
+        Projected = source.Projected;
+        Materialized = source.Materialized;
+        Ordinal = source.Ordinal;
+        ReadDefinition = source.ReadDefinition;
+    }
+
     internal void ResetForProjection(bool projected)
     {
         Projected = projected;
