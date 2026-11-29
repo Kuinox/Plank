@@ -53,7 +53,18 @@ public sealed class ParquetWriterOptions
 
     public uint RowApiMaxParallelism
     {
-        get => _rowApiMaxParallelism == 0 ? checked((uint)Execution.WorkerCount) : _rowApiMaxParallelism;
+        get
+        {
+            if (_rowApiMaxParallelism != 0)
+                return _rowApiMaxParallelism;
+            // Generated row writers read this before Validate() runs, so refuse a negative count here instead of
+            // letting the conversion overflow.
+            var workerCount = Execution.WorkerCount;
+            if (workerCount < 0)
+                throw new ArgumentOutOfRangeException(nameof(Execution.WorkerCount), workerCount,
+                    "Worker count must be greater than zero.");
+            return (uint)workerCount;
+        }
         init => _rowApiMaxParallelism = value;
     }
 
