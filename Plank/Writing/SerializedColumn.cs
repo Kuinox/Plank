@@ -734,15 +734,16 @@ public sealed class SerializedColumn<T> : ISerializedColumn
 
     void SerializeUInt32(ReadOnlySpan<uint> values)
     {
+        // SerializeTyped<int> assigns the statistics in the column's own order: unsigned for an INT(unsigned)
+        // column, signed otherwise.
         SerializeTyped(MemoryMarshal.Cast<uint, int>(values));
-        if (!IsUnsignedInteger)
-            AssignIntegerColumnAndPageStatistics(values, valuesAreDense: false, columnNullCount: 0);
     }
 
     void SerializeNullableUInt32(ReadOnlySpan<uint?> values)
     {
         SerializeOptionalTyped(Reinterpret<uint?, int?>(values));
-        AssignUnsignedStatistics(values);
+        if (IsUnsignedInteger)
+            AssignUnsignedStatistics(values);
     }
 
     void SerializeDateTime(ReadOnlySpan<DateTime> values)
@@ -864,15 +865,16 @@ public sealed class SerializedColumn<T> : ISerializedColumn
 
     void SerializeUInt64(ReadOnlySpan<ulong> values)
     {
+        // SerializeTyped<long> assigns the statistics in the column's own order: unsigned for an INT(unsigned)
+        // column, signed otherwise.
         SerializeTyped(MemoryMarshal.Cast<ulong, long>(values));
-        if (!IsUnsignedInteger)
-            AssignIntegerColumnAndPageStatistics(values, valuesAreDense: false, columnNullCount: 0);
     }
 
     void SerializeNullableUInt64(ReadOnlySpan<ulong?> values)
     {
         SerializeOptionalTyped(Reinterpret<ulong?, long?>(values));
-        AssignUnsignedStatistics(values);
+        if (IsUnsignedInteger)
+            AssignUnsignedStatistics(values);
     }
 
     void SerializeDateTimeOffset(ReadOnlySpan<DateTimeOffset> values)
