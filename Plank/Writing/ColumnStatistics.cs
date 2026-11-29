@@ -296,6 +296,49 @@ internal readonly struct ColumnStatistics
             ? GetValueSpan(MaxValueBuffer, MaxValueLength)
             : MaxValue is null ? [] : MaxValue.AsSpan(0, MaxValueLength);
 
+    /// <summary>
+    /// The longest min or max written for a binary column that orders its bytes lexicographically. A longer bound
+    /// is shortened to a bound that still holds and is marked inexact (<c>is_min_value_exact</c> /
+    /// <c>is_max_value_exact</c>), so a single huge value does not end up three times in the page header, the
+    /// footer and the column index.
+    /// </summary>
+    internal const int MaxBinaryBoundLength = 4096;
+
+    /// <summary>
+    /// Returns the binary min and max to write. Each is the exact value when it is at most
+    /// <see cref="MaxBinaryBoundLength"/> bytes. A longer minimum becomes its prefix (never above the minimum); a
+    /// longer maximum becomes its prefix with the last byte that can be incremented incremented and the tail
+    /// dropped (never below the maximum). A maximum with no byte to increment is kept whole.
+    /// </summary>
+    /// <param name="scratch">At least <see cref="MaxBinaryBoundLength"/> bytes, backing the returned maximum.</param>
+    internal void GetTruncatedBinaryBounds(Span<byte> scratch, out ReadOnlySpan<byte> min, out ReadOnlySpan<byte> max,
+        out bool minExact, out bool maxExact)
+    {
+        min = GetMinValue();
+        max = GetMaxValue();
+        minExact = true;
+        maxExact = true;
+        if (min.Length > MaxBinaryBoundLength)
+        {
+            min = min[..MaxBinaryBoundLength];
+            minExact = false;
+        }
+
+        if (max.Length <= MaxBinaryBoundLength)
+            return;
+
+        var last = MaxBinaryBoundLength - 1;
+        while (last >= 0 && max[last] == byte.MaxValue)
+            last--;
+        if (last < 0)
+            return;
+
+        max[..(last + 1)].CopyTo(scratch);
+        scratch[last]++;
+        max = scratch[..(last + 1)];
+        maxExact = false;
+    }
+
     internal static ColumnStatistics CreateByte(ReadOnlySpan<byte> values, long nullCount)
     {
         if (values.Length == 0)

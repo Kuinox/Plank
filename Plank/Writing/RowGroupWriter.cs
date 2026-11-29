@@ -287,7 +287,8 @@ public sealed class RowGroupWriter
         var nullPages = metadata.PageIndex.NullPages.AsSpan(0, metadata.PageIndex.Count);
         if (ColumnStatistics.HasDefinedOrder(column) && CanWriteColumnIndex(statistics, nullPages))
         {
-            ParquetMetadataThriftWriter.WriteColumnIndex(ref _columnIndexBuffer, statistics, nullPages);
+            ParquetMetadataThriftWriter.WriteColumnIndex(ref _columnIndexBuffer, statistics, nullPages,
+                truncateBinary: !ParquetMetadataThriftWriter.HasSignedBinaryStatisticsOrder(column));
             metadata.ColumnIndexOffset = _writer.FileOffset;
             metadata.ColumnIndexLength = checked((uint)_columnIndexBuffer.WrittenLength);
             _writer.WriteBuffer(ref _columnIndexBuffer);
