@@ -224,6 +224,11 @@ Plank.Reading.Physical.ParquetColumnChunkEncodings
 Plank.Reading.Physical.ParquetColumnChunkEncodings.Count.get -> int
 Plank.Reading.Physical.ParquetColumnChunkEncodings.ParquetColumnChunkEncodings() -> void
 Plank.Reading.Physical.ParquetColumnChunkEncodings.this[int ordinal].get -> Plank.Schema.EncodingKind
+Plank.Reading.Physical.ParquetColumnChunkEncodings.Equals(Plank.Reading.Physical.ParquetColumnChunkEncodings other) -> bool
+override Plank.Reading.Physical.ParquetColumnChunkEncodings.Equals(object? obj) -> bool
+override Plank.Reading.Physical.ParquetColumnChunkEncodings.GetHashCode() -> int
+static Plank.Reading.Physical.ParquetColumnChunkEncodings.operator ==(Plank.Reading.Physical.ParquetColumnChunkEncodings left, Plank.Reading.Physical.ParquetColumnChunkEncodings right) -> bool
+static Plank.Reading.Physical.ParquetColumnChunkEncodings.operator !=(Plank.Reading.Physical.ParquetColumnChunkEncodings left, Plank.Reading.Physical.ParquetColumnChunkEncodings right) -> bool
 Plank.Reading.Physical.ParquetColumnSchemaInfo
 Plank.Reading.Physical.ParquetColumnSchemaInfo.LogicalType.get -> Plank.Reading.Physical.LogicalTypeInfo
 Plank.Reading.Physical.ParquetColumnSchemaInfo.Ordinal.get -> int
