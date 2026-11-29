@@ -308,7 +308,14 @@ public struct ParquetPageCursor : IDisposable
 
     internal static void ValidateV2Levels(PageHeader header, ParquetColumnSchemaInfo column)
     {
-        if (header.Type != PageHeaderType.DataPageV2 || header.ValueCount == 0)
+        if (header.Type != PageHeaderType.DataPageV2)
+            return;
+        // The levels are stored uncompressed ahead of the values and count in both page sizes. Summing the two
+        // unsigned lengths in 64 bits keeps an oversized pair from overflowing the Int32 arithmetic of the decoders.
+        if ((ulong)header.RepetitionLevelsByteLength + header.DefinitionLevelsByteLength >
+            Math.Min(header.CompressedPageSize, header.UncompressedPageSize))
+            throw new CorruptParquetException("DataPageV2 level bytes exceed the page payload.");
+        if (header.ValueCount == 0)
             return;
         if (column.IsRepeated && header.RepetitionLevelsByteLength == 0)
             throw new CorruptParquetException("DataPageV2 repetition levels are empty for a nonempty page.");
