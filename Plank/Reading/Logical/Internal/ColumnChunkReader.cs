@@ -188,12 +188,21 @@ static partial class ColumnChunkReader
 
         var physicalCount = 0;
         var rowCount = 0;
+        // A repetition level r >= 1 adds an element to the r-th repeated field on the path, so the definition level
+        // must reach that field's own level; anything lower would be an empty (or null) list that also continues.
+        var repeatedDefinitionLevels = definition.ProjectionInfo.RepeatedDefinitionLevels.AsSpan();
         for (var i = 0; i < levelCount; i++)
         {
             if (definitionLevels[i] == maxDefinitionLevel)
                 physicalCount++;
-            if (repetitionLevels[i] == 0)
+            var repetitionLevel = repetitionLevels[i];
+            if (repetitionLevel == 0)
                 rowCount++;
+            else if (definitionLevels[i] < repeatedDefinitionLevels[repetitionLevel - 1])
+                throw new CorruptParquetException(
+                    $"Nested column '{column.Name}' continues at repetition level {repetitionLevel} with definition " +
+                    $"level {definitionLevels[i]}, below that repeated field's level " +
+                    $"{repeatedDefinitionLevels[repetitionLevel - 1]}.");
         }
 
         if (header.Type == PageHeaderType.DataPageV2 && header.NullCount != levelCount - physicalCount)
