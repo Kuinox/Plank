@@ -160,6 +160,10 @@ static partial class ColumnChunkReader
         ReadOnlySpan<byte> dataPayload;
         if (header.Type == PageHeaderType.DataPageV2)
         {
+            if (maxRepetitionLevel == 0 && maxDefinitionLevel == 0 &&
+                (header.NullCount != 0 || header.DefinitionLevelsByteLength != 0 ||
+                 header.RepetitionLevelsByteLength != 0))
+                throw new CorruptParquetException("Required flat columns cannot contain nulls or level streams.");
             if (header.NullCount > header.ValueCount)
                 throw new CorruptParquetException(
                     $"Page null count ({header.NullCount}) exceeds value count ({header.ValueCount}).");
@@ -3675,6 +3679,8 @@ static partial class ColumnChunkReader
             if ((header & 1U) == 0)
             {
                 var runLength = header >> 1;
+                if (runLength == 0)
+                    throw new CorruptParquetException("Dictionary RLE run length must be positive.");
                 var dictionaryIndex = ReadRleRunValue(ref payload, bitWidth);
                 if ((uint)dictionaryIndex >= (uint)dictionary.Length)
                     throw new CorruptParquetException(
