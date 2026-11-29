@@ -159,7 +159,7 @@ public sealed class RowGroupWriter
         columnMetadata.Compression = compression.Kind;
         columnMetadata.Statistics = ColumnStatistics.HasDefinedOrder(column) && state.Statistics.HasStatistics
             ? state.Statistics.WithNullCount(nullCount)
-            : ColumnStatistics.Empty(nullCount);
+            : ColumnStatistics.NullCountOnly(nullCount);
         columnMetadata.HasDictionaryPage = hasDictionaryPage;
         columnMetadata.ColumnIndexOffset = 0;
         columnMetadata.ColumnIndexLength = 0;
