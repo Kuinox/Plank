@@ -764,9 +764,7 @@ public sealed class RowReaderCore : IDisposable
                 var state = _aheadStates[i];
                 state.ResetBufferState();
                 state.Prefetched = false;
-                state.Projected = _states[i].Projected;
-                state.Materialized = _states[i].Materialized;
-                state.Ordinal = _states[i].Ordinal;
+                state.CopyBindingFrom(_states[i]);
                 var work = _aheadWork![i];
                 work.Fault = null;
                 if (state.Materialized)

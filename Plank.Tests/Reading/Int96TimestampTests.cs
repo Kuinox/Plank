@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using Plank.Reading;
 using Plank.Reading.Logical;
 using Plank.Reading.Logical.Internal;
+using Plank.RowApi;
 using Plank.Schema;
 using Plank.Tests.Reading.ParquetTesting;
 using Plank.Writing;
@@ -113,6 +114,61 @@ internal sealed class Int96TimestampTests
             if (!Read<DateTimeOffset?>(file, schema).SequenceEqual(expected.Select(x => x.HasValue ? new DateTimeOffset?(new DateTimeOffset(x.Value)) : null)))
                 throw new Exception("ParquetSharp offset mismatch");
         }
+    }
+
+    [Test]
+    [Arguments(1, 0)]
+    [Arguments(1, 1)]
+    [Arguments(4, 0)]
+    [Arguments(4, 1)]
+    public void GeneratedRowsAcrossRowGroupsWithReadAhead(int workers, int readAhead)
+    {
+        var schema = new ParquetSchema([
+            ColumnDefinition.RequiredLeaf("Date", ParquetPhysicalType.Int96),
+            ColumnDefinition.OptionalLeaf("Maybe", ParquetPhysicalType.Int96),
+            ColumnDefinition.RequiredLeaf("Offset", ParquetPhysicalType.Int96),
+            ColumnDefinition.OptionalLeaf("Descriptors", ParquetPhysicalType.ByteArray,
+                logicalType: new LogicalType.String()),
+            ColumnDefinition.RequiredLeaf("Value", ParquetPhysicalType.Int32)]);
+        const int groups = 3;
+        using var stream = new MemoryStream();
+        using (var writer = schema.CreateWriter(stream))
+        {
+            for (var g = 0; g < groups; g++)
+            {
+                byte[][] stamps = [Raw(2440588 + g, 123), Raw(2440588 + g, 456)];
+                var group = writer.StartRowGroup();
+                var date = group.CreateSerializedColumn<byte[]>(schema.LeafColumns[0]);
+                date.Serialize(stamps); group.Write(date);
+                var maybe = group.CreateSerializedColumn<byte[]>(schema.LeafColumns[1]);
+                maybe.Serialize([stamps[0], null!]); group.Write(maybe);
+                var offset = group.CreateSerializedColumn<byte[]>(schema.LeafColumns[2]);
+                offset.Serialize(stamps); group.Write(offset);
+                var text = group.CreateSerializedColumn<byte[]>(schema.LeafColumns[3]);
+                text.Serialize(["hi"u8.ToArray(), null!]); group.Write(text);
+                var number = group.CreateSerializedColumn<int>(schema.LeafColumns[4]);
+                number.Serialize([2 * g, 2 * g + 1]); group.Write(number);
+            }
+            writer.CloseFile();
+        }
+
+        using var reader = Int96Row.CreateRowReader(new MemoryStream(stream.ToArray()), options: new RowReaderOptions
+        {
+            Execution = new() { WorkerCount = workers },
+            MaxReadAheadRowGroups = readAhead
+        }, schemaEvolution: new() { PhysicalTypes = SchemaTypeEvolutionBehavior.AllowCompatible });
+        for (var row = 0; row < 2 * groups; row++)
+        {
+            var expected = DateTime.UnixEpoch.AddDays(row / 2).AddTicks(row % 2 == 0 ? 1 : 4);
+            if (!reader.MoveNext())
+                throw new Exception($"Missing row {row}");
+            var current = reader.Current;
+            if (current.Date != expected || current.Offset != new DateTimeOffset(expected) ||
+                current.Maybe != (row % 2 == 0 ? expected : null) || current.Value != row)
+                throw new Exception($"Row {row} mismatch: {current.Date:O} {current.Maybe:O} {current.Offset:O} {current.Value}");
+        }
+        if (reader.MoveNext())
+            throw new Exception("Unexpected extra row");
     }
 
     [Test]
