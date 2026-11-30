@@ -14,6 +14,12 @@ public sealed unsafe class DefaultParquetBufferPool : IParquetBufferPool, IDispo
     const long MinimumRetainedBytesForPressureCheck = 64L * 1024 * 1024;
     const long MemoryPressureCheckIntervalMilliseconds = 1000;
 
+    /// <summary>
+    /// The largest buffer length <see cref="Rent"/> can serve: the allocation adds the cache-color offset and the
+    /// alignment padding to the requested length and must still fit in an <see cref="int"/>.
+    /// </summary>
+    internal const int MaximumRentByteLength = int.MaxValue - Alignment * CacheColors - (Alignment - 1);
+
     /// <summary>Gets the process-wide pool, using adaptive p99 retention.</summary>
     public static readonly DefaultParquetBufferPool Shared = new();
 
@@ -91,9 +97,9 @@ public sealed unsafe class DefaultParquetBufferPool : IParquetBufferPool, IDispo
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (minimumByteLength == 0)
             return default;
-        if (minimumByteLength > int.MaxValue)
+        if (minimumByteLength > MaximumRentByteLength)
             throw new ArgumentOutOfRangeException(nameof(minimumByteLength), minimumByteLength,
-                $"Buffer length must be <= {int.MaxValue}.");
+                $"Buffer length must be <= {MaximumRentByteLength}.");
 
         var bucketIndex = GetBucketIndex(minimumByteLength);
         var capacity = bucketIndex < BucketCount
