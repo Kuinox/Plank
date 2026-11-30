@@ -1803,7 +1803,8 @@ static class NestedParquetRowEmitter
             "string" => $"global::System.Text.Encoding.UTF8.GetString({expression})",
             "byte[]" => $"{expression}.ToArray()",
             "global::System.ReadOnlyMemory<byte>" => $"new global::System.ReadOnlyMemory<byte>({expression}.ToArray())",
-            "global::System.Guid" => $"new global::System.Guid({expression}, bigEndian: true)",
+            // A missing column materialized as its default has an empty value.
+            "global::System.Guid" => $"{expression}.IsEmpty ? default : new global::System.Guid({expression}, bigEndian: true)",
             _ => $"{expression}.ToArray()"
         };
 
