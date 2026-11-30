@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using Plank.Writing;
 
 namespace Plank.RowApi;
@@ -56,11 +55,10 @@ sealed class RowApiColumnWriteState<T> : RowApiColumnWriteState
     internal override void Write(RowGroupWriter rowGroupWriter)
         => rowGroupWriter.Write(GetSerialized());
 
+    // Clear every type, not only references: a reused slot is handed out for new rows, and a column a row never
+    // assigns must be written with its default rather than with the value of an earlier row.
     internal override void ResetForReuse(int start, int count)
-    {
-        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
-            Array.Clear(Values, start, count);
-    }
+        => Array.Clear(Values, start, count);
 
     internal override ulong GetValueSize(int index)
         => RowValueSizeEstimator.Estimate(Values[index], _descriptor.Column.Column);
