@@ -30,6 +30,8 @@ public readonly struct NestedRowGroupColumn<T>
     /// <summary>Gets a zero-allocation page enumerator.</summary>
     public Enumerator GetEnumerator()
     {
+        if (Definition is null)
+            throw new InvalidOperationException("The column is not initialized.");
         if (typeof(T) == typeof(byte) &&
             Definition.PhysicalType is ParquetPhysicalType.ByteArray
                 or ParquetPhysicalType.FixedLenByteArray
@@ -70,6 +72,8 @@ public readonly struct NestedRowGroupColumn<T>
 
         public bool MoveNext()
         {
+            if (_reader is null)
+                throw new InvalidOperationException("The enumerator is not initialized.");
             _reader.ValidateFooterVersion(_footerVersion);
             return _isVariableLength ? _variableLengthInner.MoveNext() : _inner.MoveNext();
         }
