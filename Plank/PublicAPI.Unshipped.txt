@@ -1,1 +1,7 @@
 #nullable enable
+Plank.RowApi.PipelineRowWriterBase<TSlot>.CommitFixedRows(TSlot! slot, int count, int rowsPerGroup) -> TSlot!
+Plank.RowApi.PipelineRowWriterBase<TSlot>.CommitVariableRows(TSlot! slot, int count, ulong rowsSizeBytes) -> TSlot!
+Plank.RowApi.PipelineRowWriterBase<TSlot>.RemainingRowGroupBytes.get -> ulong
+static Plank.RowApi.PipelineRowWriterBase<TSlot>.DiscardStoredRows(TSlot! slot, int start, int count) -> void
+static Plank.RowApi.PipelineRowWriterBase<TSlot>.GetFixedAppendRowCount(TSlot! slot, int remainingRows, int rowsPerGroup) -> int
+static Plank.RowApi.PipelineRowWriterBase<TSlot>.GetVariableAppendRowCount(TSlot! slot, int remainingRows) -> int

@@ -763,6 +763,7 @@ static class NestedParquetRowEmitter
         builder.AppendLine("                " + names.Helper("_rowPending") + " = true;");
         builder.AppendLine("            return slot;");
         builder.AppendLine("        }");
+        RowAppendEmitter.AppendWriterMethod(builder, names, rowTypeName, rowSizePlan.IsFixed, rowSizePlan.FixedSizeExpression);
         builder.AppendLine("        /// <summary>Writes the buffered rows and the Parquet footer.</summary>");
         builder.AppendLine("        /// <remarks>Do not call this after the writer or one of its row setters has thrown: a setter can fail part way through a row, so the file is dead. Dispose the writer instead; disposing never writes the footer.</remarks>");
         builder.AppendLine("        public void Complete()");
@@ -879,7 +880,9 @@ static class NestedParquetRowEmitter
         if (!rowSizePlan.IsFixed)
         {
             builder.AppendLine();
-            builder.AppendLine("        internal ulong GetRowSize(ulong fixedSizeBytes)");
+            builder.AppendLine("        internal ulong GetRowSize(ulong fixedSizeBytes) => GetRowSize(fixedSizeBytes, Index);");
+            builder.AppendLine();
+            builder.AppendLine("        internal ulong GetRowSize(ulong fixedSizeBytes, int index)");
             builder.AppendLine("        {");
             builder.AppendLine("            var size = fixedSizeBytes;");
             foreach (var columnIndex in rowSizePlan.VariableColumnIndices)
@@ -888,11 +891,11 @@ static class NestedParquetRowEmitter
                 if (leaf.UsesNestedDescriptor)
                 {
                     builder.Append("            size = checked(size + _column").Append(columnIndex)
-                        .AppendLine(".EstimateRowSize(Index));");
+                        .AppendLine(".EstimateRowSize(index));");
                     continue;
                 }
                 builder.Append("            size = checked(size + EstimateValueSize(")
-                    .Append(UncheckedBufferElement($"_column{columnIndex}", "Index"))
+                    .Append(UncheckedBufferElement($"_column{columnIndex}", "index"))
                     .Append(", global::Plank.Schema.ParquetPhysicalType.")
                     .Append(leaf.Node.Scalar!.PhysicalType).Append(", ").Append(leaf.Node.Scalar.TypeLength)
                     .AppendLine("U));");
@@ -900,6 +903,12 @@ static class NestedParquetRowEmitter
             builder.AppendLine("            return size;");
             builder.AppendLine("        }");
         }
+        RowAppendEmitter.AppendStoreRows(builder, rowTypeName, () =>
+        {
+            // One loop per root property, storing through the same projections and level writers as the row setters.
+            foreach (var root in model.Roots)
+                AppendStoreRoot(builder, names, root);
+        });
         builder.AppendLine();
         builder.AppendLine("        protected override void OnBuffersResized()");
         builder.AppendLine("            => RefreshBuffers();");
@@ -993,6 +1002,42 @@ static class NestedParquetRowEmitter
         }
         builder.AppendLine("            }");
         builder.AppendLine("        }");
+    }
+
+    /// <summary>Emits the append loop of one root property; it stores what the property's row setter stores.</summary>
+    static void AppendStoreRoot(StringBuilder builder, GeneratedMemberNames names, Node root)
+    {
+        var property = EscapeIdentifier(root.PropertyName);
+        if (IsCollection(root))
+        {
+            RowAppendEmitter.AppendLoop(builder, [], padding =>
+            {
+                builder.Append(padding).Append(names.Get("write:" + root.PropertyName, "Write" + ToIdentifier(root.PropertyName)))
+                    .Append("(row.").Append(property).Append(", start + i");
+                foreach (var leaf in root.Leaves)
+                    builder.Append(", _column").Append(leaf.Ordinal);
+                builder.AppendLine(");");
+            });
+            return;
+        }
+
+        var arrays = root.Leaves.Select(static leaf => $"_column{leaf.Ordinal}").ToArray();
+        if (root.Kind == NodeKind.Leaf)
+        {
+            RowAppendEmitter.AppendLoop(builder, arrays, padding => builder.Append(padding)
+                .Append(RowAppendEmitter.StoreElement(0)).Append(" = row.").Append(property).AppendLine(";"));
+            return;
+        }
+
+        RowAppendEmitter.AppendLoop(builder, arrays, padding =>
+        {
+            // Read the group once per row, as its setter receives it once.
+            builder.Append(padding).Append("var value = row.").Append(property).AppendLine(";");
+            for (var i = 0; i < root.Leaves.Count; i++)
+                builder.Append(padding).Append(RowAppendEmitter.StoreElement(i)).Append(" = ")
+                    .Append(names.Get("project:" + root.Leaves[i].UniqueName, "Project" + root.Leaves[i].UniqueName))
+                    .AppendLine("(value);");
+        });
     }
 
     static string UncheckedBufferElement(string bufferExpression, string indexExpression)

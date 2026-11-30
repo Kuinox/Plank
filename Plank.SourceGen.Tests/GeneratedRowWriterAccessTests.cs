@@ -221,7 +221,9 @@ internal sealed class GeneratedRowWriterAccessTests
         await Assert.That(generated).Contains("bool _rowPending;");
         await Assert.That(generated.Contains("public void Next()", StringComparison.Ordinal)).IsFalse();
         await Assert.That(generated).Contains(
-            "EstimateValueSize(global::System.Runtime.CompilerServices.Unsafe.Add(ref global::System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_column1), Index), global::Plank.Schema.ParquetPhysicalType.ByteArray, 0U)");
+            "EstimateValueSize(global::System.Runtime.CompilerServices.Unsafe.Add(ref global::System.Runtime.InteropServices.MemoryMarshal.GetArrayDataReference(_column1), index), global::Plank.Schema.ParquetPhysicalType.ByteArray, 0U)");
+        // The per-row commit measures the current row; Append measures each stored row through the same read.
+        await Assert.That(generated).Contains("=> GetRowSize(fixedSizeBytes, Index);");
     }
 
     static string Generate(string source)

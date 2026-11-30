@@ -66,6 +66,26 @@ public abstract class RowBufferSlot
     internal int Count
         => Index;
 
+    internal int Capacity
+        => _rowCount;
+
+    /// <summary>Commits <paramref name="count"/> rows that were stored from the current index onward.</summary>
+    internal void Advance(int count)
+    {
+        if ((uint)count > (uint)(_rowCount - Index))
+            throw new InvalidOperationException("No more row slots are available.");
+        Index += count;
+    }
+
+    /// <summary>Releases rows stored past the current index that will not be committed to this slot.</summary>
+    internal void ClearRows(int start, int count)
+    {
+        if ((uint)start > (uint)_rowCount || (uint)count > (uint)(_rowCount - start))
+            throw new ArgumentOutOfRangeException(nameof(count), count, "Rows are outside the buffer slot.");
+        for (var i = 0; i < _columns.Length; i++)
+            _columns[i].ResetForReuse(start, count);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryAdvanceBefore(int rowsPerGroup)
     {

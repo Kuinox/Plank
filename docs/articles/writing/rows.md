@@ -22,6 +22,29 @@ Use a row only until the next `GetRow()`, `Complete()`, `Reset()`, or `Dispose()
 The generated `PipelineWriter` is a class: it can be stored in a field and reused with `Reset()`.
 Only the temporary `Row` view is a `ref struct`; it cannot be kept across an `await` or `yield` boundary.
 
+## Append schema objects
+
+When the rows already exist as instances of the schema class, append them without assigning each property:
+
+```csharp
+EventSchema[] events = LoadEvents();
+using var writer = EventSchema.CreateRowWriter(stream);
+writer.Append(events);
+writer.Complete();
+```
+
+`Append` takes a `ReadOnlySpan<EventSchema>`, so it accepts an array, a slice, or `CollectionsMarshal.AsSpan(list)`.
+Call it as many times as needed, and mix it with `GetRow()` or a cursor: a row that was being assigned is committed
+first, and the appended rows are all committed when `Append` returns.
+
+The rows are copied one property at a time, a few hundred rows per step, and committed together. The file is the
+same as assigning the same rows one by one, including where row groups end. Each row is read once and not retained,
+but binary values such as `byte[]` and `ReadOnlyMemory<byte>` are referenced, not copied, until their row group is
+written: do not modify them before `Complete()`.
+
+A null row throws `ArgumentException` before anything is stored. Any other exception leaves the file unusable, as
+with a failing row setter: dispose the writer.
+
 ## Reuse a cursor in a hot loop
 
 For repeated assignments, keep one mutable cursor outside the loop:
