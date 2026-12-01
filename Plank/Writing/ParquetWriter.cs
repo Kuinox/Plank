@@ -173,16 +173,39 @@ public sealed class ParquetWriter : IDisposable
         }
     }
 
+    /// <summary>Creates a column that can be serialized and written in any number of row groups.</summary>
+    /// <remarks>
+    /// The writer keeps the column and its pooled buffers until the file is closed or the writer is disposed, so
+    /// create it once and reuse it. For a column used in a single row group, use
+    /// <see cref="RowGroupWriter.CreateSerializedColumn{T}"/>, which gives its buffers back when the row group completes.
+    /// </remarks>
     public SerializedColumn<T> CreateSerializedColumn<T>(LeafColumn column)
+    {
+        var serialized = CreateSerializedColumnCore<T>(column, rowGroupScoped: false);
+        _serializedColumns.Add(serialized);
+        return serialized;
+    }
+
+    internal SerializedColumn<T> CreateRowGroupSerializedColumn<T>(LeafColumn column)
+    {
+        var serialized = CreateSerializedColumnCore<T>(column, rowGroupScoped: true);
+        _rowGroupWriter.TrackColumn(serialized);
+        return serialized;
+    }
+
+    SerializedColumn<T> CreateSerializedColumnCore<T>(LeafColumn column, bool rowGroupScoped)
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(column);
         var ordinal = GetColumnOrdinal(column);
         var retainedValues = _latestRowGroupValues?.GetValues<T>(checked((int)ordinal));
-        var serialized = new SerializedColumn<T>(this, column, _options.InitialPageCapacity, retainedValues);
-        _serializedColumns.Add(serialized);
-        return serialized;
+        return new SerializedColumn<T>(this, column, _options.InitialPageCapacity, retainedValues, rowGroupScoped);
     }
+
+    internal void TrackRowGroupColumn(ISerializedColumn serialized)
+        => _rowGroupWriter.TrackColumn(serialized);
+
+    internal int TrackedSerializedColumnCount => _serializedColumns.Count + _rowGroupWriter.TrackedColumnCount;
 
     /// <summary>Starts a new file on a stream while retaining the writer's reusable buffers.</summary>
     /// <remarks>
