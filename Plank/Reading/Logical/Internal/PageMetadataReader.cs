@@ -296,9 +296,9 @@ static class PageMetadataReader
             var header = ReadPageHeader(reader, chunk.ChunkOffset + (ulong)offset, chunkLength - offset,
                 chunk.TotalUncompressedSize, copyHeaderStatistics, ref statisticsBuilder,
                 out var headerStatistics);
-            var pageSize = checked(header.HeaderLength + (int)header.CompressedPageSize);
-            if (pageSize > chunkLength - offset)
+            if (header.CompressedPageSize > (uint)(chunkLength - offset - header.HeaderLength))
                 throw new CorruptParquetException("Page size exceeds the remaining column chunk.");
+            var pageSize = header.HeaderLength + (int)header.CompressedPageSize;
 
             if (header.Type is PageHeaderType.DataPage or PageHeaderType.DataPageV2)
             {

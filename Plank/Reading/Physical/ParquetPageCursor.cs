@@ -203,7 +203,8 @@ public struct ParquetPageCursor : IDisposable
         if (requireDataPage && header.Type is not (PageHeaderType.DataPage or PageHeaderType.DataPageV2))
             throw new CorruptParquetException(
                 $"Indexed page at offset {pageFileOffset} has type '{header.Type}' instead of a data page.");
-        var totalPageLength = checked(header.HeaderLength + (int)header.CompressedPageSize);
+        // 64-bit, so a compressed size near Int32.MaxValue is reported by the bounds checks rather than overflowing.
+        var totalPageLength = (long)header.HeaderLength + header.CompressedPageSize;
         if (boundedPageLength.HasValue && totalPageLength > boundedPageLength.Value)
             throw new CorruptParquetException(
                 $"Page size {totalPageLength} exceeds its indexed compressed size {boundedPageLength.Value}.");
