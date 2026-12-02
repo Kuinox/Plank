@@ -16,6 +16,10 @@ public sealed class RowGroupWriter
     uint _nextColumnOrdinal;
     uint? _rowCount;
     Dictionary<int, RepeatedRowShape>? _mapKeyShapes;
+    // Columns created through CreateSerializedColumn (or reused after a release). Locked: they can be serialized on
+    // other threads while a row group completes on this one.
+    readonly List<ISerializedColumn> _trackedColumns = [];
+    readonly object _trackedColumnsGate = new();
 
     internal RowGroupWriter(ParquetWriter writer)
     {
@@ -36,8 +40,79 @@ public sealed class RowGroupWriter
         _mapKeyShapes?.Clear();
     }
 
+    /// <summary>Creates a column for this row group.</summary>
+    /// <remarks>
+    /// The column's pooled buffers go back to the pool when the row group completes, and the writer stops
+    /// referencing it, so creating one per row group does not accumulate memory. Reusing the column in a later row
+    /// group still works; it rents buffers again. To reuse a column across many row groups without releasing its
+    /// buffers each time, create it with <see cref="ParquetWriter.CreateSerializedColumn{T}"/>.
+    /// </remarks>
     public SerializedColumn<T> CreateSerializedColumn<T>(LeafColumn column)
-        => _writer.CreateSerializedColumn<T>(column);
+        => _writer.CreateRowGroupSerializedColumn<T>(column);
+
+    internal int TrackedColumnCount
+    {
+        get
+        {
+            lock (_trackedColumnsGate)
+                return _trackedColumns.Count;
+        }
+    }
+
+    internal void TrackColumn(ISerializedColumn serialized)
+    {
+        lock (_trackedColumnsGate)
+        {
+            if (serialized.IsTrackedByRowGroup)
+                return;
+            serialized.IsTrackedByRowGroup = true;
+            _trackedColumns.Add(serialized);
+        }
+    }
+
+    /// <summary>
+    /// Gives back the buffers of the row-group scoped columns that have nothing left to write, and stops tracking them.
+    /// </summary>
+    /// <remarks>
+    /// A column serialized but not yet written (for a later row group), or being serialized on another thread right
+    /// now, keeps its buffers and stays tracked until a later completion or the writer's release.
+    /// </remarks>
+    void ReleaseCompletedColumns()
+    {
+        lock (_trackedColumnsGate)
+        {
+            var kept = 0;
+            for (var i = 0; i < _trackedColumns.Count; i++)
+            {
+                var serialized = _trackedColumns[i];
+                if (!TryReleaseCompleted(serialized))
+                    _trackedColumns[kept++] = serialized;
+            }
+
+            _trackedColumns.RemoveRange(kept, _trackedColumns.Count - kept);
+        }
+    }
+
+    static bool TryReleaseCompleted(ISerializedColumn serialized)
+    {
+        var gate = serialized.RowGroupScopeGate!;
+        // Never wait here: a thread serializing the column holds its gate and may be waiting for _trackedColumns.
+        if (!Monitor.TryEnter(gate))
+            return false;
+        try
+        {
+            if (serialized.HasPendingData)
+                return false;
+            serialized.ReleaseBuffers();
+            // Cleared under the gate: a later Serialize reads it under the same gate to know it must track again.
+            serialized.IsTrackedByRowGroup = false;
+            return true;
+        }
+        finally
+        {
+            Monitor.Exit(gate);
+        }
+    }
 
     public void Write<T>(SerializedColumn<T> serialized)
     {
@@ -188,6 +263,7 @@ public sealed class RowGroupWriter
         _writer.CompleteOpenRowGroup(_rowCount.GetValueOrDefault());
         Array.Clear(_serializedColumnsByOrdinal);
         _mapKeyShapes?.Clear();
+        ReleaseCompletedColumns();
     }
 
     void ValidateMapRowShapes(RepeatedRowShape[]? shapes, int columnOrdinal)
@@ -352,5 +428,15 @@ public sealed class RowGroupWriter
         _columnIndexBuffer.Dispose();
         _offsetIndexBuffer.Dispose();
         _bloomFilterHeaderBuffer.Dispose();
+        lock (_trackedColumnsGate)
+        {
+            for (var i = 0; i < _trackedColumns.Count; i++)
+            {
+                _trackedColumns[i].ReleaseBuffers();
+                _trackedColumns[i].IsTrackedByRowGroup = false;
+            }
+
+            _trackedColumns.Clear();
+        }
     }
 }
