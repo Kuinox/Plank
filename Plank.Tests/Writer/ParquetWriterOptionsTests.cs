@@ -58,6 +58,28 @@ internal sealed class ParquetWriterOptionsTests
     }
 
     [Test]
+    [Arguments(-1)]
+    [Arguments(int.MinValue)]
+    public void NegativeWorkerCountIsRejectedByGeneratedRowWriters(int workerCount)
+    {
+        var options = new ParquetWriterOptions
+        {
+            Execution = new ParquetExecutionOptions { WorkerCount = workerCount }
+        };
+
+        using var flat = new MemoryStream();
+        var flatException = Assert.Throws<ArgumentOutOfRangeException>(
+            () => Plank.Tests.E2E.WideRowSchema.CreateRowWriter(flat, options));
+        using var nested = new MemoryStream();
+        var nestedException = Assert.Throws<ArgumentOutOfRangeException>(
+            () => Plank.Tests.E2E.GeneratedOptionalElementsSchema.CreateRowWriter(nested, options));
+        if (flatException.ParamName != nameof(ParquetExecutionOptions.WorkerCount) ||
+            nestedException.ParamName != nameof(ParquetExecutionOptions.WorkerCount))
+            throw new InvalidOperationException(
+                $"Unexpected parameters '{flatException.ParamName}' and '{nestedException.ParamName}'.");
+    }
+
+    [Test]
     public void TargetDataPageSizeAboveWhatThePoolCanRentIsRejectedUpFront()
     {
         var largest = (uint)DefaultParquetBufferPool.MaximumRentByteLength;
