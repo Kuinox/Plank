@@ -16,6 +16,8 @@ public abstract class ParquetValueConverter
     /// <summary>Gets the built-in CLR storage type handled by this converter.</summary>
     public abstract Type PhysicalType { get; }
 
+    internal abstract Array ReadLatestRowGroupValues(Reading.Logical.RowGroup rowGroup, int columnOrdinal, bool optional);
+
     internal abstract bool SupportsValueType(Type type);
 
     internal abstract bool IsNullableValueType(Type type);

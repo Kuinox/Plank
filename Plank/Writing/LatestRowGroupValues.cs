@@ -31,6 +31,13 @@ sealed class LatestRowGroupValues
                     $"Appending to the latest row group is not supported for repeated column '{column.Name}'.");
 
             var optional = column.Options.Repetition == ParquetRepetition.Optional;
+            if (column.Converter is { } converter)
+            {
+                // Retained values are read as the converter's value type so they feed straight back through it.
+                values[i] = converter.ReadLatestRowGroupValues(rowGroup, i, optional);
+                continue;
+            }
+
             values[i] = column.PhysicalType switch
             {
                 ParquetPhysicalType.Boolean => optional
@@ -104,7 +111,7 @@ sealed class LatestRowGroupValues
         };
     }
 
-    static T[] ReadFixed<T>(RowGroup rowGroup, int columnOrdinal)
+    internal static T[] ReadFixed<T>(RowGroup rowGroup, int columnOrdinal)
     {
         var result = new T[checked((int)rowGroup.RowCount)];
         var offset = 0;

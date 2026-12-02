@@ -18,6 +18,12 @@ public abstract class ParquetValueConverter<TValue, TPhysical> : ParquetValueCon
     public sealed override Type PhysicalType
         => typeof(TPhysical);
 
+    internal sealed override Array ReadLatestRowGroupValues(Reading.Logical.RowGroup rowGroup, int columnOrdinal,
+        bool optional)
+        => optional
+            ? Writing.LatestRowGroupValues.ReadFixed<TValue?>(rowGroup, columnOrdinal)
+            : Writing.LatestRowGroupValues.ReadFixed<TValue>(rowGroup, columnOrdinal);
+
     internal sealed override bool SupportsValueType(Type type)
     {
         ArgumentNullException.ThrowIfNull(type);
