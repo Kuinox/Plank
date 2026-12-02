@@ -261,8 +261,11 @@ internal sealed class LargePageHeaderTests
         CompressionKind compression = CompressionKind.None, int valueLength = 20_000)
     {
         var schema = new ParquetSchema([
+            // A DECIMAL orders its bytes as signed integers, so its bounds are written whole; a plain BYTE_ARRAY
+            // shortens them, and these tests need headers larger than the writer produces for it.
             ColumnDefinition.RequiredLeaf("Value", ParquetPhysicalType.ByteArray,
-                new ColumnOptions(encodings: ImmutableArray.Create(EncodingKind.Plain)))
+                new ColumnOptions(encodings: ImmutableArray.Create(EncodingKind.Plain)),
+                logicalType: new LogicalType.Decimal(9, 2))
         ]);
         var values = Enumerable.Range(0, 20)
             .Select(index => Enumerable.Repeat((byte)index, valueLength).ToArray()).ToArray();
