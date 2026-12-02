@@ -3797,6 +3797,78 @@ static partial class ColumnChunkReader
             return;
         }
 
+        if (bitWidth == 7 && destination.Length >= 8)
+        {
+            var count = destination.Length & ~7;
+            for (var position = 0; position < count; position += 8)
+            {
+                var group = payload.Slice(position / 8 * 7, 7);
+                var i0 = (int)((((uint)group[0] << 0) >> 0) & 127);
+                ValidateDictionaryIndex(i0, dictionary.Length);
+                destination[position + 0] = dictionary[i0];
+                var i1 = (int)((((uint)group[0] << 0 | (uint)group[1] << 8) >> 7) & 127);
+                ValidateDictionaryIndex(i1, dictionary.Length);
+                destination[position + 1] = dictionary[i1];
+                var i2 = (int)((((uint)group[1] << 0 | (uint)group[2] << 8) >> 6) & 127);
+                ValidateDictionaryIndex(i2, dictionary.Length);
+                destination[position + 2] = dictionary[i2];
+                var i3 = (int)((((uint)group[2] << 0 | (uint)group[3] << 8) >> 5) & 127);
+                ValidateDictionaryIndex(i3, dictionary.Length);
+                destination[position + 3] = dictionary[i3];
+                var i4 = (int)((((uint)group[3] << 0 | (uint)group[4] << 8) >> 4) & 127);
+                ValidateDictionaryIndex(i4, dictionary.Length);
+                destination[position + 4] = dictionary[i4];
+                var i5 = (int)((((uint)group[4] << 0 | (uint)group[5] << 8) >> 3) & 127);
+                ValidateDictionaryIndex(i5, dictionary.Length);
+                destination[position + 5] = dictionary[i5];
+                var i6 = (int)((((uint)group[5] << 0 | (uint)group[6] << 8) >> 2) & 127);
+                ValidateDictionaryIndex(i6, dictionary.Length);
+                destination[position + 6] = dictionary[i6];
+                var i7 = (int)((((uint)group[6] << 0) >> 1) & 127);
+                ValidateDictionaryIndex(i7, dictionary.Length);
+                destination[position + 7] = dictionary[i7];
+            }
+            payload = payload[(count / 8 * 7)..];
+            destination = destination[count..];
+            if (destination.IsEmpty) return;
+        }
+
+        if (bitWidth == 10 && destination.Length >= 8)
+        {
+            var count = destination.Length & ~7;
+            for (var position = 0; position < count; position += 8)
+            {
+                var group = payload.Slice(position / 8 * 10, 10);
+                var i0 = (int)((((uint)group[0] << 0 | (uint)group[1] << 8) >> 0) & 1023);
+                ValidateDictionaryIndex(i0, dictionary.Length);
+                destination[position + 0] = dictionary[i0];
+                var i1 = (int)((((uint)group[1] << 0 | (uint)group[2] << 8) >> 2) & 1023);
+                ValidateDictionaryIndex(i1, dictionary.Length);
+                destination[position + 1] = dictionary[i1];
+                var i2 = (int)((((uint)group[2] << 0 | (uint)group[3] << 8) >> 4) & 1023);
+                ValidateDictionaryIndex(i2, dictionary.Length);
+                destination[position + 2] = dictionary[i2];
+                var i3 = (int)((((uint)group[3] << 0 | (uint)group[4] << 8) >> 6) & 1023);
+                ValidateDictionaryIndex(i3, dictionary.Length);
+                destination[position + 3] = dictionary[i3];
+                var i4 = (int)((((uint)group[5] << 0 | (uint)group[6] << 8) >> 0) & 1023);
+                ValidateDictionaryIndex(i4, dictionary.Length);
+                destination[position + 4] = dictionary[i4];
+                var i5 = (int)((((uint)group[6] << 0 | (uint)group[7] << 8) >> 2) & 1023);
+                ValidateDictionaryIndex(i5, dictionary.Length);
+                destination[position + 5] = dictionary[i5];
+                var i6 = (int)((((uint)group[7] << 0 | (uint)group[8] << 8) >> 4) & 1023);
+                ValidateDictionaryIndex(i6, dictionary.Length);
+                destination[position + 6] = dictionary[i6];
+                var i7 = (int)((((uint)group[8] << 0 | (uint)group[9] << 8) >> 6) & 1023);
+                ValidateDictionaryIndex(i7, dictionary.Length);
+                destination[position + 7] = dictionary[i7];
+            }
+            payload = payload[(count / 8 * 10)..];
+            destination = destination[count..];
+            if (destination.IsEmpty) return;
+        }
+
         if (bitWidth is 1 or 2 or 8 or 9 && typeof(T) == typeof(int) && destination.Length >= 8 &&
             Avx2.IsSupported && Bmi2.X64.IsSupported)
         {
