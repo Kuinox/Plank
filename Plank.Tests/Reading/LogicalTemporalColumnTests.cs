@@ -142,6 +142,38 @@ internal sealed class LogicalTemporalColumnTests
     }
 
     [Test]
+    [Arguments(TimeUnit.Nanos, -1L)]
+    [Arguments(TimeUnit.Nanos, -99L)]
+    [Arguments(TimeUnit.Nanos, -100L)]
+    [Arguments(TimeUnit.Micros, -1L)]
+    [Arguments(TimeUnit.Nanos, 86_400_000_000_000L)]
+    public void TimeValuesOutsideTheDayAreRejected(TimeUnit unit, long raw)
+    {
+        foreach (var encoding in TemporalEncodings)
+        {
+            var schema = CreateSchema(ParquetPhysicalType.Int64,
+                new LogicalType.Time(unit, IsAdjustedToUtc: false), encoding);
+            using var stream = new MemoryStream();
+            using (var writer = schema.CreateWriter(stream, new ParquetWriterOptions { Compression = CompressionKind.None }))
+            {
+                var serialized = writer.CreateSerializedColumn<long>(schema.LeafColumns[0]);
+                serialized.Serialize([0L, raw]);
+                writer.StartRowGroup().Write(serialized);
+                writer.CloseFile();
+            }
+
+            using var reader = schema.CreateReader(new MemoryReadSource(stream.ToArray()));
+            var error = Assert.Throws<CorruptParquetException>(() =>
+            {
+                foreach (var buffer in reader.RowGroups[0].Column<TimeOnly>(0))
+                    _ = buffer.Values.Length;
+            });
+            if (!error.Message.Contains($"Time value {raw} is outside", StringComparison.Ordinal))
+                throw new InvalidOperationException($"{encoding}: unexpected message: {error.Message}");
+        }
+    }
+
+    [Test]
     public void NanosecondTimestampValuesRoundTrip()
     {
         DateTime[] expected =

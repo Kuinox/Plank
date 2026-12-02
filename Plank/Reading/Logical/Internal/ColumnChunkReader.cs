@@ -2973,7 +2973,8 @@ static partial class ColumnChunkReader
             _ => throw new CorruptParquetException("TimeOnly projection requires a time logical type.")
         };
 
-        if (ticks < 0 || ticks > TimeOnly.MaxValue.Ticks)
+        // Checked on the raw value: nanoseconds are divided toward zero, which would turn -1..-99 into 0 ticks.
+        if (raw < 0 || ticks > TimeOnly.MaxValue.Ticks)
             throw new CorruptParquetException(
                 $"Time value {raw} is outside the range representable by a time of day.");
         return new TimeOnly(ticks);
