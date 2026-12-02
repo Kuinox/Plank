@@ -29,7 +29,7 @@ internal readonly struct ColumnStatistics
     }
 
     ColumnStatistics(byte[]? minValue, int minValueLength, byte[]? maxValue, int maxValueLength, long nullCount,
-        bool hasStatistics)
+        bool hasStatistics, bool distinctCountUnknown = false)
     {
         MinValue = minValue;
         MaxValue = maxValue;
@@ -41,7 +41,9 @@ internal readonly struct ColumnStatistics
         MinBits = 0;
         MaxBits = 0;
         NullCount = nullCount;
-        DistinctCount = minValue is null || maxValue is null
+        DistinctCount = distinctCountUnknown
+            ? -1
+            : minValue is null || maxValue is null
             ? 0
             : minValue.AsSpan(0, MinValueLength).SequenceCompareTo(maxValue.AsSpan(0, MaxValueLength)) == 0 ? 1 : -1;
         NanCount = -1;
@@ -95,6 +97,13 @@ internal readonly struct ColumnStatistics
 
     internal static ColumnStatistics Empty(long nullCount)
         => new(null, null, nullCount, true);
+
+    /// <summary>
+    /// Null count only, for columns whose values have no defined order: the number of distinct values was not
+    /// counted, so it is left out rather than written as 0.
+    /// </summary>
+    internal static ColumnStatistics NullCountOnly(long nullCount)
+        => new(null, 0, null, 0, nullCount, true, distinctCountUnknown: true);
 
     internal static ColumnStatistics FromBoolean(bool min, bool max, long nullCount)
         => new(ColumnStatisticsValueKind.Boolean, min ? 1 : 0, max ? 1 : 0, nullCount, true);
