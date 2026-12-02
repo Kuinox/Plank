@@ -216,7 +216,8 @@ static partial class ColumnChunkReader
         switch (decoderKind)
         {
             case EncodedDecoderKind.BooleanRle:
-                _ = ReadBooleanRlePayload(dataPayload);
+                // Runs must stay inside the declared RLE section, as in the whole-page decoder.
+                state.DataLength = sizeof(int) + ReadBooleanRlePayload(dataPayload).Length;
                 state.Rle = StartRleBatch(dataPayload, physicalCount, bitWidth: 1,
                     initialOffset: sizeof(int));
                 break;

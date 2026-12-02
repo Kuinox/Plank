@@ -76,18 +76,28 @@ public sealed class ParquetWriterOptions
         if (BufferChunkSizeBytes == 0)
             throw new ArgumentOutOfRangeException(nameof(BufferChunkSizeBytes), BufferChunkSizeBytes,
                 "Buffer chunk size must be greater than zero.");
+        if (BufferChunkSizeBytes > DefaultParquetBufferPool.MaximumRentByteLength)
+            throw new ArgumentOutOfRangeException(nameof(BufferChunkSizeBytes), BufferChunkSizeBytes,
+                $"Buffer chunk size must be <= {DefaultParquetBufferPool.MaximumRentByteLength}.");
         if (InitialPageBufferBytes == 0)
             throw new ArgumentOutOfRangeException(nameof(InitialPageBufferBytes), InitialPageBufferBytes,
                 "Initial page buffer size must be greater than zero.");
+        if (InitialPageBufferBytes > int.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(InitialPageBufferBytes), InitialPageBufferBytes,
+                $"Initial page buffer size must be <= {int.MaxValue}.");
         if (InitialColumnBufferBytes == 0)
             throw new ArgumentOutOfRangeException(nameof(InitialColumnBufferBytes), InitialColumnBufferBytes,
                 "Initial column buffer size must be greater than zero.");
+        if (InitialColumnBufferBytes > int.MaxValue)
+            throw new ArgumentOutOfRangeException(nameof(InitialColumnBufferBytes), InitialColumnBufferBytes,
+                $"Initial column buffer size must be <= {int.MaxValue}.");
         if (TargetDataPageSizeBytes == 0)
             throw new ArgumentOutOfRangeException(nameof(TargetDataPageSizeBytes), TargetDataPageSizeBytes,
                 "Target data page size must be greater than zero.");
-        if (TargetDataPageSizeBytes > int.MaxValue)
+        // A page is built in one buffer rented from the pool, which cannot serve more than this.
+        if (TargetDataPageSizeBytes > DefaultParquetBufferPool.MaximumRentByteLength)
             throw new ArgumentOutOfRangeException(nameof(TargetDataPageSizeBytes), TargetDataPageSizeBytes,
-                $"Target data page size must be <= {int.MaxValue}.");
+                $"Target data page size must be <= {DefaultParquetBufferPool.MaximumRentByteLength}.");
         if (RowApiInitialRowCapacity <= 0)
             throw new ArgumentOutOfRangeException(nameof(RowApiInitialRowCapacity), RowApiInitialRowCapacity,
                 "The row API initial row capacity must be greater than zero.");

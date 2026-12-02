@@ -282,23 +282,22 @@ static class PageMetadataReader
         IParquetBufferPool pool, ref ParquetBuffer entries, ref int capacity, ref int count,
         bool copyHeaderStatistics, ref StatisticsBufferBuilder statisticsBuilder)
     {
-        if (chunk.TotalCompressedSize > int.MaxValue)
-            throw new NotSupportedException("Column chunks larger than Int32.MaxValue are not supported.");
         if (chunk.ChunkOffset > reader.Source.Length ||
             chunk.TotalCompressedSize > reader.Source.Length - chunk.ChunkOffset)
             throw new CorruptParquetException("Column chunk exceeds the source length.");
 
-        var chunkLength = checked((int)chunk.TotalCompressedSize);
-        var offset = 0;
+        // The chunk may exceed Int32.MaxValue bytes; each page cannot (the format stores page sizes as i32).
+        var chunkLength = checked((long)chunk.TotalCompressedSize);
+        var offset = 0L;
         var dataPageCount = 0;
         while (offset < chunkLength)
         {
-            var header = ReadPageHeader(reader, chunk.ChunkOffset + (ulong)offset, chunkLength - offset,
+            var header = ReadPageHeader(reader, chunk.ChunkOffset + (ulong)offset, (int)Math.Min(chunkLength - offset, int.MaxValue),
                 chunk.TotalUncompressedSize, copyHeaderStatistics, ref statisticsBuilder,
                 out var headerStatistics);
-            var pageSize = checked(header.HeaderLength + (int)header.CompressedPageSize);
-            if (pageSize > chunkLength - offset)
+            if (header.CompressedPageSize > (uint)(chunkLength - offset - header.HeaderLength))
                 throw new CorruptParquetException("Page size exceeds the remaining column chunk.");
+            var pageSize = header.HeaderLength + (int)header.CompressedPageSize;
 
             if (header.Type is PageHeaderType.DataPage or PageHeaderType.DataPageV2)
             {
@@ -428,9 +427,7 @@ static class PageMetadataReader
             while (offset < end)
             {
                 var remaining = end - offset;
-                if (remaining > int.MaxValue)
-                    throw new NotSupportedException("Column chunks larger than Int32.MaxValue are not supported.");
-                var header = ReadPageHeader(reader, offset, (int)remaining, chunk.TotalUncompressedSize,
+                var header = ReadPageHeader(reader, offset, (int)Math.Min(remaining, int.MaxValue), chunk.TotalUncompressedSize,
                     copyStatistics: false, ref statistics, out _);
                 if (header.Type is PageHeaderType.DataPage or PageHeaderType.DataPageV2)
                     throw new CorruptParquetException("Offset index omits a data page.");

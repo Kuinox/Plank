@@ -312,6 +312,7 @@ static class AlpDecoder
     {
         readonly ReadOnlySpan<byte> _source;
         readonly int _bitWidth;
+        readonly ulong _mask;
         UInt128 _accumulator;
         int _bitsInAccumulator;
         int _offset;
@@ -320,6 +321,7 @@ static class AlpDecoder
         {
             _source = source;
             _bitWidth = bitWidth;
+            _mask = (bitWidth == 64 ? ulong.MaxValue : (1UL << bitWidth) - 1);
         }
 
         internal ulong Read()
@@ -328,12 +330,18 @@ static class AlpDecoder
                 return 0;
             while (_bitsInAccumulator < _bitWidth)
             {
+                if (_source.Length - _offset >= 8)
+                {
+                    var word = BinaryPrimitives.ReadUInt64LittleEndian(_source[_offset..]);
+                    _accumulator |= (UInt128)word << _bitsInAccumulator;
+                    _bitsInAccumulator += 64;
+                    _offset += 8;
+                    continue;
+                }
                 _accumulator |= (UInt128)_source[_offset++] << _bitsInAccumulator;
                 _bitsInAccumulator += 8;
             }
-            var value = _bitWidth == 64
-                ? (ulong)_accumulator
-                : (ulong)_accumulator & ((1UL << _bitWidth) - 1);
+            var value = (ulong)_accumulator & _mask;
             _accumulator >>= _bitWidth;
             _bitsInAccumulator -= _bitWidth;
             return value;

@@ -30,6 +30,19 @@ internal interface ISerializedColumn
     void CompleteBloomFilterWrite();
 
     void ReleaseBuffers();
+
+    /// <summary>
+    /// Serializes calls into a row-group scoped column with the release of its buffers when a row group completes.
+    /// Null for columns created through <see cref="ParquetWriter.CreateSerializedColumn{T}"/>, which the writer
+    /// keeps until it is closed.
+    /// </summary>
+    object? RowGroupScopeGate { get; }
+
+    /// <summary>
+    /// Whether the row-group writer tracks this row-group scoped column. The row-group writer sets it under its lock;
+    /// a release clears it while also holding <see cref="RowGroupScopeGate"/>, under which Serialize reads it.
+    /// </summary>
+    bool IsTrackedByRowGroup { get; set; }
 }
 
 public sealed class SerializedColumn<T> : ISerializedColumn
@@ -54,12 +67,16 @@ public sealed class SerializedColumn<T> : ISerializedColumn
     int _bloomFilterByteLength;
     bool _bloomFilterRetained;
     internal RepeatedRowShape[]? MapRowShapes;
+    readonly object? _rowGroupScopeGate;
+    bool _isTrackedByRowGroup;
 
-    internal SerializedColumn(ParquetWriter owner, LeafColumn column, uint initialPageCapacity, Array? retainedValues)
+    internal SerializedColumn(ParquetWriter owner, LeafColumn column, uint initialPageCapacity, Array? retainedValues,
+        bool rowGroupScoped = false)
     {
         ArgumentNullException.ThrowIfNull(owner);
         ArgumentNullException.ThrowIfNull(column);
         _owner = owner;
+        _rowGroupScopeGate = rowGroupScoped ? new object() : null;
         ColumnOrdinal = owner.GetColumnOrdinal(column);
         _column = column.Column;
         _retainedValues = retainedValues;
@@ -92,7 +109,34 @@ public sealed class SerializedColumn<T> : ISerializedColumn
 
     bool ISerializedColumn.HasPendingData => HasPendingData;
 
+    object? ISerializedColumn.RowGroupScopeGate => _rowGroupScopeGate;
+
+    bool ISerializedColumn.IsTrackedByRowGroup
+    {
+        get => _isTrackedByRowGroup;
+        set => _isTrackedByRowGroup = value;
+    }
+
     public void Serialize(ReadOnlySpan<T> values)
+    {
+        if (_rowGroupScopeGate is null)
+        {
+            SerializeCore(values);
+            return;
+        }
+
+        // A row-group scoped column gives its buffers back when its row group completes; holding the gate keeps
+        // that release from running while this call uses them, and re-tracks a column reused after a release.
+        lock (_rowGroupScopeGate)
+        {
+            _owner.ThrowIfDisposed();
+            if (!_isTrackedByRowGroup)
+                _owner.TrackRowGroupColumn(this);
+            SerializeCore(values);
+        }
+    }
+
+    void SerializeCore(ReadOnlySpan<T> values)
     {
         _owner.ThrowIfDisposed();
         if (_bloomFilterRetained)
@@ -734,15 +778,16 @@ public sealed class SerializedColumn<T> : ISerializedColumn
 
     void SerializeUInt32(ReadOnlySpan<uint> values)
     {
+        // SerializeTyped<int> assigns the statistics in the column's own order: unsigned for an INT(unsigned)
+        // column, signed otherwise.
         SerializeTyped(MemoryMarshal.Cast<uint, int>(values));
-        if (!IsUnsignedInteger)
-            AssignIntegerColumnAndPageStatistics(values, valuesAreDense: false, columnNullCount: 0);
     }
 
     void SerializeNullableUInt32(ReadOnlySpan<uint?> values)
     {
         SerializeOptionalTyped(Reinterpret<uint?, int?>(values));
-        AssignUnsignedStatistics(values);
+        if (IsUnsignedInteger)
+            AssignUnsignedStatistics(values);
     }
 
     void SerializeDateTime(ReadOnlySpan<DateTime> values)
@@ -864,15 +909,16 @@ public sealed class SerializedColumn<T> : ISerializedColumn
 
     void SerializeUInt64(ReadOnlySpan<ulong> values)
     {
+        // SerializeTyped<long> assigns the statistics in the column's own order: unsigned for an INT(unsigned)
+        // column, signed otherwise.
         SerializeTyped(MemoryMarshal.Cast<ulong, long>(values));
-        if (!IsUnsignedInteger)
-            AssignIntegerColumnAndPageStatistics(values, valuesAreDense: false, columnNullCount: 0);
     }
 
     void SerializeNullableUInt64(ReadOnlySpan<ulong?> values)
     {
         SerializeOptionalTyped(Reinterpret<ulong?, long?>(values));
-        AssignUnsignedStatistics(values);
+        if (IsUnsignedInteger)
+            AssignUnsignedStatistics(values);
     }
 
     void SerializeDateTimeOffset(ReadOnlySpan<DateTimeOffset> values)
@@ -1093,6 +1139,24 @@ public sealed class SerializedColumn<T> : ISerializedColumn
 
     /// <summary>Serializes a repeated leaf that a generated row writer has already flattened into levels.</summary>
     internal void SerializeNestedLevels(ReadOnlySpan<byte> repetitionLevels, ReadOnlySpan<byte> definitionLevels,
+        ReadOnlySpan<T> values, int rowCount)
+    {
+        if (_rowGroupScopeGate is null)
+        {
+            SerializeNestedLevelsCore(repetitionLevels, definitionLevels, values, rowCount);
+            return;
+        }
+
+        lock (_rowGroupScopeGate)
+        {
+            _owner.ThrowIfDisposed();
+            if (!_isTrackedByRowGroup)
+                _owner.TrackRowGroupColumn(this);
+            SerializeNestedLevelsCore(repetitionLevels, definitionLevels, values, rowCount);
+        }
+    }
+
+    void SerializeNestedLevelsCore(ReadOnlySpan<byte> repetitionLevels, ReadOnlySpan<byte> definitionLevels,
         ReadOnlySpan<T> values, int rowCount)
     {
         _owner.ThrowIfDisposed();
@@ -1744,7 +1808,7 @@ public sealed class SerializedColumn<T> : ISerializedColumn
         page.UncompressedContentSize = uncompressedContentSize;
         page.Header.Reset();
         if (!ColumnStatistics.HasDefinedOrder(_column))
-            page.Statistics = ColumnStatistics.Empty(page.NullCount);
+            page.Statistics = ColumnStatistics.NullCountOnly(page.NullCount);
         var writeLegacyBinaryStatistics = ParquetMetadataThriftWriter.HasSignedBinaryStatisticsOrder(_column);
         if (_owner.DataPageVersion == ParquetDataPageVersion.V1)
         {

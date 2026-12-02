@@ -515,7 +515,8 @@ static class PhysicalMetadataThriftReader
             19 => (new LogicalTypeInfo(LogicalTypeKind.Json), NodeKind.Group),
             20 => (new LogicalTypeInfo(LogicalTypeKind.Bson), NodeKind.Group),
             21 => (new LogicalTypeInfo(LogicalTypeKind.Interval), NodeKind.Group),
-            _ => (decimalType, NodeKind.Group)
+            // precision and scale only qualify a DECIMAL annotation; without one they do not make a decimal.
+            _ => (default, NodeKind.Group)
         };
 
     static void ReadRowGroups(ref CompactProtocolReader reader, CompactProtocolType wireType,

@@ -160,6 +160,10 @@ static partial class ColumnChunkReader
         ReadOnlySpan<byte> dataPayload;
         if (header.Type == PageHeaderType.DataPageV2)
         {
+            if (maxRepetitionLevel == 0 && maxDefinitionLevel == 0 &&
+                (header.NullCount != 0 || header.DefinitionLevelsByteLength != 0 ||
+                 header.RepetitionLevelsByteLength != 0))
+                throw new CorruptParquetException("Required flat columns cannot contain nulls or level streams.");
             if (header.NullCount > header.ValueCount)
                 throw new CorruptParquetException(
                     $"Page null count ({header.NullCount}) exceeds value count ({header.ValueCount}).");
@@ -188,12 +192,21 @@ static partial class ColumnChunkReader
 
         var physicalCount = 0;
         var rowCount = 0;
+        // A repetition level r >= 1 adds an element to the r-th repeated field on the path, so the definition level
+        // must reach that field's own level; anything lower would be an empty (or null) list that also continues.
+        var repeatedDefinitionLevels = definition.ProjectionInfo.RepeatedDefinitionLevels.AsSpan();
         for (var i = 0; i < levelCount; i++)
         {
             if (definitionLevels[i] == maxDefinitionLevel)
                 physicalCount++;
-            if (repetitionLevels[i] == 0)
+            var repetitionLevel = repetitionLevels[i];
+            if (repetitionLevel == 0)
                 rowCount++;
+            else if (definitionLevels[i] < repeatedDefinitionLevels[repetitionLevel - 1])
+                throw new CorruptParquetException(
+                    $"Nested column '{column.Name}' continues at repetition level {repetitionLevel} with definition " +
+                    $"level {definitionLevels[i]}, below that repeated field's level " +
+                    $"{repeatedDefinitionLevels[repetitionLevel - 1]}.");
         }
 
         if (header.Type == PageHeaderType.DataPageV2 && header.NullCount != levelCount - physicalCount)
@@ -2973,7 +2986,8 @@ static partial class ColumnChunkReader
             _ => throw new CorruptParquetException("TimeOnly projection requires a time logical type.")
         };
 
-        if (ticks < 0 || ticks > TimeOnly.MaxValue.Ticks)
+        // Checked on the raw value: nanoseconds are divided toward zero, which would turn -1..-99 into 0 ticks.
+        if (raw < 0 || ticks > TimeOnly.MaxValue.Ticks)
             throw new CorruptParquetException(
                 $"Time value {raw} is outside the range representable by a time of day.");
         return new TimeOnly(ticks);
@@ -3257,25 +3271,49 @@ static partial class ColumnChunkReader
 
         if (Avx512F.IsSupported)
         {
-            var vectorCount = (nuint)Vector512<ulong>.Count;
-            for (; length - i >= vectorCount; i += vectorCount)
+            // Interleave adjacent byte streams into words, then dwords, then complete values.
+            for (; length - i >= 16; i += 16)
             {
-                var decoded = Avx512F.ConvertToVector512Int64(LoadLowerUInt64(ref lane0, sourceOffset + i)).AsUInt64();
-                decoded |= Vector512.ShiftLeft(Avx512F.ConvertToVector512Int64(LoadLowerUInt64(ref lane1, sourceOffset + i))
-                    .AsUInt64(), 8);
-                decoded |= Vector512.ShiftLeft(Avx512F.ConvertToVector512Int64(LoadLowerUInt64(ref lane2, sourceOffset + i))
-                    .AsUInt64(), 16);
-                decoded |= Vector512.ShiftLeft(Avx512F.ConvertToVector512Int64(LoadLowerUInt64(ref lane3, sourceOffset + i))
-                    .AsUInt64(), 24);
-                decoded |= Vector512.ShiftLeft(Avx512F.ConvertToVector512Int64(LoadLowerUInt64(ref lane4, sourceOffset + i))
-                    .AsUInt64(), 32);
-                decoded |= Vector512.ShiftLeft(Avx512F.ConvertToVector512Int64(LoadLowerUInt64(ref lane5, sourceOffset + i))
-                    .AsUInt64(), 40);
-                decoded |= Vector512.ShiftLeft(Avx512F.ConvertToVector512Int64(LoadLowerUInt64(ref lane6, sourceOffset + i))
-                    .AsUInt64(), 48);
-                decoded |= Vector512.ShiftLeft(Avx512F.ConvertToVector512Int64(LoadLowerUInt64(ref lane7, sourceOffset + i))
-                    .AsUInt64(), 56);
-                decoded.StoreUnsafe(ref values, i);
+                var stream0 = Vector128.LoadUnsafe(ref lane0, sourceOffset + i);
+                var stream1 = Vector128.LoadUnsafe(ref lane1, sourceOffset + i);
+                var stream2 = Vector128.LoadUnsafe(ref lane2, sourceOffset + i);
+                var stream3 = Vector128.LoadUnsafe(ref lane3, sourceOffset + i);
+                var stream4 = Vector128.LoadUnsafe(ref lane4, sourceOffset + i);
+                var stream5 = Vector128.LoadUnsafe(ref lane5, sourceOffset + i);
+                var stream6 = Vector128.LoadUnsafe(ref lane6, sourceOffset + i);
+                var stream7 = Vector128.LoadUnsafe(ref lane7, sourceOffset + i);
+                var pair0Low = Sse2.UnpackLow(stream0, stream1);
+                var pair0High = Sse2.UnpackHigh(stream0, stream1);
+                var pair1Low = Sse2.UnpackLow(stream2, stream3);
+                var pair1High = Sse2.UnpackHigh(stream2, stream3);
+                var pair2Low = Sse2.UnpackLow(stream4, stream5);
+                var pair2High = Sse2.UnpackHigh(stream4, stream5);
+                var pair3Low = Sse2.UnpackLow(stream6, stream7);
+                var pair3High = Sse2.UnpackHigh(stream6, stream7);
+                var quad0Part0 = Sse2.UnpackLow(pair0Low.AsUInt16(), pair1Low.AsUInt16());
+                var quad0Part1 = Sse2.UnpackHigh(pair0Low.AsUInt16(), pair1Low.AsUInt16());
+                var quad0Part2 = Sse2.UnpackLow(pair0High.AsUInt16(), pair1High.AsUInt16());
+                var quad0Part3 = Sse2.UnpackHigh(pair0High.AsUInt16(), pair1High.AsUInt16());
+                var quad1Part0 = Sse2.UnpackLow(pair2Low.AsUInt16(), pair3Low.AsUInt16());
+                var quad1Part1 = Sse2.UnpackHigh(pair2Low.AsUInt16(), pair3Low.AsUInt16());
+                var quad1Part2 = Sse2.UnpackLow(pair2High.AsUInt16(), pair3High.AsUInt16());
+                var quad1Part3 = Sse2.UnpackHigh(pair2High.AsUInt16(), pair3High.AsUInt16());
+                var values0And1 = Sse2.UnpackLow(quad0Part0.AsUInt32(), quad1Part0.AsUInt32());
+                var values2And3 = Sse2.UnpackHigh(quad0Part0.AsUInt32(), quad1Part0.AsUInt32());
+                var values4And5 = Sse2.UnpackLow(quad0Part1.AsUInt32(), quad1Part1.AsUInt32());
+                var values6And7 = Sse2.UnpackHigh(quad0Part1.AsUInt32(), quad1Part1.AsUInt32());
+                var values8And9 = Sse2.UnpackLow(quad0Part2.AsUInt32(), quad1Part2.AsUInt32());
+                var values10And11 = Sse2.UnpackHigh(quad0Part2.AsUInt32(), quad1Part2.AsUInt32());
+                var values12And13 = Sse2.UnpackLow(quad0Part3.AsUInt32(), quad1Part3.AsUInt32());
+                var values14And15 = Sse2.UnpackHigh(quad0Part3.AsUInt32(), quad1Part3.AsUInt32());
+                values0And1.AsUInt64().StoreUnsafe(ref values, i);
+                values2And3.AsUInt64().StoreUnsafe(ref values, i + 2);
+                values4And5.AsUInt64().StoreUnsafe(ref values, i + 4);
+                values6And7.AsUInt64().StoreUnsafe(ref values, i + 6);
+                values8And9.AsUInt64().StoreUnsafe(ref values, i + 8);
+                values10And11.AsUInt64().StoreUnsafe(ref values, i + 10);
+                values12And13.AsUInt64().StoreUnsafe(ref values, i + 12);
+                values14And15.AsUInt64().StoreUnsafe(ref values, i + 14);
             }
         }
         else if (Vector.IsHardwareAccelerated)
@@ -3675,6 +3713,8 @@ static partial class ColumnChunkReader
             if ((header & 1U) == 0)
             {
                 var runLength = header >> 1;
+                if (runLength == 0)
+                    throw new CorruptParquetException("Dictionary RLE run length must be positive.");
                 var dictionaryIndex = ReadRleRunValue(ref payload, bitWidth);
                 if ((uint)dictionaryIndex >= (uint)dictionary.Length)
                     throw new CorruptParquetException(

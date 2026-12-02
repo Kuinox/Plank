@@ -29,7 +29,7 @@ internal readonly struct ColumnStatistics
     }
 
     ColumnStatistics(byte[]? minValue, int minValueLength, byte[]? maxValue, int maxValueLength, long nullCount,
-        bool hasStatistics)
+        bool hasStatistics, bool distinctCountUnknown = false)
     {
         MinValue = minValue;
         MaxValue = maxValue;
@@ -41,7 +41,9 @@ internal readonly struct ColumnStatistics
         MinBits = 0;
         MaxBits = 0;
         NullCount = nullCount;
-        DistinctCount = minValue is null || maxValue is null
+        DistinctCount = distinctCountUnknown
+            ? -1
+            : minValue is null || maxValue is null
             ? 0
             : minValue.AsSpan(0, MinValueLength).SequenceCompareTo(maxValue.AsSpan(0, MaxValueLength)) == 0 ? 1 : -1;
         NanCount = -1;
@@ -95,6 +97,13 @@ internal readonly struct ColumnStatistics
 
     internal static ColumnStatistics Empty(long nullCount)
         => new(null, null, nullCount, true);
+
+    /// <summary>
+    /// Null count only, for columns whose values have no defined order: the number of distinct values was not
+    /// counted, so it is left out rather than written as 0.
+    /// </summary>
+    internal static ColumnStatistics NullCountOnly(long nullCount)
+        => new(null, 0, null, 0, nullCount, true, distinctCountUnknown: true);
 
     internal static ColumnStatistics FromBoolean(bool min, bool max, long nullCount)
         => new(ColumnStatisticsValueKind.Boolean, min ? 1 : 0, max ? 1 : 0, nullCount, true);
@@ -295,6 +304,49 @@ internal readonly struct ColumnStatistics
         => HasNativeBinaryValues
             ? GetValueSpan(MaxValueBuffer, MaxValueLength)
             : MaxValue is null ? [] : MaxValue.AsSpan(0, MaxValueLength);
+
+    /// <summary>
+    /// The longest min or max written for a binary column that orders its bytes lexicographically. A longer bound
+    /// is shortened to a bound that still holds and is marked inexact (<c>is_min_value_exact</c> /
+    /// <c>is_max_value_exact</c>), so a single huge value does not end up three times in the page header, the
+    /// footer and the column index.
+    /// </summary>
+    internal const int MaxBinaryBoundLength = 4096;
+
+    /// <summary>
+    /// Returns the binary min and max to write. Each is the exact value when it is at most
+    /// <see cref="MaxBinaryBoundLength"/> bytes. A longer minimum becomes its prefix (never above the minimum); a
+    /// longer maximum becomes its prefix with the last byte that can be incremented incremented and the tail
+    /// dropped (never below the maximum). A maximum with no byte to increment is kept whole.
+    /// </summary>
+    /// <param name="scratch">At least <see cref="MaxBinaryBoundLength"/> bytes, backing the returned maximum.</param>
+    internal void GetTruncatedBinaryBounds(Span<byte> scratch, out ReadOnlySpan<byte> min, out ReadOnlySpan<byte> max,
+        out bool minExact, out bool maxExact)
+    {
+        min = GetMinValue();
+        max = GetMaxValue();
+        minExact = true;
+        maxExact = true;
+        if (min.Length > MaxBinaryBoundLength)
+        {
+            min = min[..MaxBinaryBoundLength];
+            minExact = false;
+        }
+
+        if (max.Length <= MaxBinaryBoundLength)
+            return;
+
+        var last = MaxBinaryBoundLength - 1;
+        while (last >= 0 && max[last] == byte.MaxValue)
+            last--;
+        if (last < 0)
+            return;
+
+        max[..(last + 1)].CopyTo(scratch);
+        scratch[last]++;
+        max = scratch[..(last + 1)];
+        maxExact = false;
+    }
 
     internal static ColumnStatistics CreateByte(ReadOnlySpan<byte> values, long nullCount)
     {

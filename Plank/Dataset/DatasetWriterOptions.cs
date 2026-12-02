@@ -24,8 +24,9 @@ public sealed class DatasetWriterOptions
         AppendOptions.Validate();
         ArgumentNullException.ThrowIfNull(WriterOptions);
         WriterOptions.Validate();
-        if (PendingRowCapacity > int.MaxValue)
+        // The pending rows live in arrays indexed by row, and no array can hold more elements than this.
+        if (PendingRowCapacity > Array.MaxLength)
             throw new ArgumentOutOfRangeException(nameof(PendingRowCapacity), PendingRowCapacity,
-                $"Pending row capacity must be <= {int.MaxValue}.");
+                $"Pending row capacity must be <= {Array.MaxLength}.");
     }
 }

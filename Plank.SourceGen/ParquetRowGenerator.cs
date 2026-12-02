@@ -1022,7 +1022,8 @@ public sealed class ParquetRowGenerator : IIncrementalGenerator
                 if (columns[i].ClrTypeName.EndsWith("?", StringComparison.Ordinal))
                     builder.AppendLine("                return value.IsNull ? null : new global::System.Guid(value.Value, bigEndian: true);");
                 else
-                    builder.AppendLine("                return new global::System.Guid(value.Value, bigEndian: true);");
+                    // A missing column materialized as its default has an empty value.
+                    builder.AppendLine("                return value.Value.IsEmpty ? default : new global::System.Guid(value.Value, bigEndian: true);");
                 builder.AppendLine("            }");
                 builder.AppendLine("        }");
             }

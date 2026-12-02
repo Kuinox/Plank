@@ -88,7 +88,7 @@ static class ParquetMetadataThriftWriter
     }
 
     internal static void WriteColumnIndex(ref BufferWriter destination, ReadOnlySpan<ColumnStatistics> statistics,
-        ReadOnlySpan<bool> nullPages)
+        ReadOnlySpan<bool> nullPages, bool truncateBinary = false)
     {
         if (statistics.Length != nullPages.Length)
             throw new ArgumentException("Statistics and null-page flags must have the same length.", nameof(nullPages));
@@ -103,12 +103,12 @@ static class ParquetMetadataThriftWriter
         writer.WriteFieldHeader(2, CompactType.List);
         writer.WriteListHeader(statistics.Length, CompactType.Binary);
         for (var i = 0; i < statistics.Length; i++)
-            WriteStatisticsBinaryValue(ref writer, statistics[i], writeMax: false);
+            WriteStatisticsBinaryValue(ref writer, statistics[i], writeMax: false, truncateBinary);
 
         writer.WriteFieldHeader(3, CompactType.List);
         writer.WriteListHeader(statistics.Length, CompactType.Binary);
         for (var i = 0; i < statistics.Length; i++)
-            WriteStatisticsBinaryValue(ref writer, statistics[i], writeMax: true);
+            WriteStatisticsBinaryValue(ref writer, statistics[i], writeMax: true, truncateBinary);
 
         writer.WriteFieldI32(4, (int)BoundaryOrder.Unordered);
         writer.WriteFieldHeader(5, CompactType.List);
@@ -843,7 +843,18 @@ static class ParquetMetadataThriftWriter
         writer.WriteFieldI64(3, statistics.NullCount);
         if (statistics.DistinctCount >= 0)
             writer.WriteFieldI64(4, statistics.DistinctCount);
-        if (statistics.ValueKind != ColumnStatistics.ColumnStatisticsValueKind.None)
+        if (statistics.ValueKind == ColumnStatistics.ColumnStatisticsValueKind.Binary && !writeLegacyBinaryStatistics)
+        {
+            // Not a signed (DECIMAL) order, so a long bound can be shortened.
+            Span<byte> scratch = stackalloc byte[ColumnStatistics.MaxBinaryBoundLength];
+            statistics.GetTruncatedBinaryBounds(scratch, out var min, out var max, out var minExact,
+                out var maxExact);
+            writer.WriteFieldBinary(5, max);
+            writer.WriteFieldBinary(6, min);
+            writer.WriteFieldBool(7, maxExact);
+            writer.WriteFieldBool(8, minExact);
+        }
+        else if (statistics.ValueKind != ColumnStatistics.ColumnStatisticsValueKind.None)
         {
             WriteStatisticsValue(ref writer, 5, statistics, writeMax: true);
             WriteStatisticsValue(ref writer, 6, statistics, writeMax: false);
@@ -886,7 +897,8 @@ static class ParquetMetadataThriftWriter
         WriteStatisticsBinaryValue(ref writer, statistics, writeMax);
     }
 
-    static void WriteStatisticsBinaryValue(ref CompactWriter writer, in ColumnStatistics statistics, bool writeMax)
+    static void WriteStatisticsBinaryValue(ref CompactWriter writer, in ColumnStatistics statistics, bool writeMax,
+        bool truncateBinary = false)
     {
         var bits = writeMax ? statistics.MaxBits : statistics.MinBits;
         switch (statistics.ValueKind)
@@ -948,6 +960,14 @@ static class ParquetMetadataThriftWriter
             }
             case ColumnStatistics.ColumnStatisticsValueKind.Binary:
             {
+                if (truncateBinary)
+                {
+                    Span<byte> scratch = stackalloc byte[ColumnStatistics.MaxBinaryBoundLength];
+                    statistics.GetTruncatedBinaryBounds(scratch, out var min, out var max, out _, out _);
+                    writer.WriteBinary(writeMax ? max : min);
+                    return;
+                }
+
                 writer.WriteBinary(writeMax ? statistics.GetMaxValue() : statistics.GetMinValue());
                 return;
             }

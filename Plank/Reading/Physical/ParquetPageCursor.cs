@@ -13,8 +13,8 @@ public struct ParquetPageCursor : IDisposable
     readonly ParquetPagePruner? _pruner;
     ParquetBuffer _payloadBuffer;
     ReadOnlyMemory<byte> _borrowedPayload;
-    int _chunkLength;
-    int _offset;
+    long _chunkLength;
+    long _offset;
     int _payloadLength;
     int _nextCandidatePageOrdinal;
     int _pendingPageOrdinal;
@@ -41,14 +41,12 @@ public struct ParquetPageCursor : IDisposable
         _skippedDataPage = false;
         CurrentHeader = default;
 
-        if (_chunk.TotalCompressedSize > int.MaxValue)
-            throw new NotSupportedException("Column chunks larger than Int32.MaxValue are not supported.");
         if (_chunk.ChunkOffset > owner.Source.Length ||
             _chunk.TotalCompressedSize > owner.Source.Length - _chunk.ChunkOffset)
             throw new CorruptParquetException(
                 $"Column chunk at offset {_chunk.ChunkOffset} with size {_chunk.TotalCompressedSize} exceeds source length ({owner.Source.Length}).");
 
-        _chunkLength = checked((int)_chunk.TotalCompressedSize);
+        _chunkLength = checked((long)_chunk.TotalCompressedSize);
     }
 
     internal ParquetPageCursor(ParquetFileReader owner, int generation, int rowGroupOrdinal, int columnOrdinal,
@@ -151,7 +149,7 @@ public struct ParquetPageCursor : IDisposable
             // data page. Location validation allows only non-data pages there.
             var firstDataPage = metadata.GetMetadata(0).Offset;
             var foundDictionary = firstDataPage > _chunk.ChunkOffset &&
-                ReadPage(owner, 0, checked((int)(firstDataPage - _chunk.ChunkOffset))) &&
+                ReadPage(owner, 0, (int)Math.Min(firstDataPage - _chunk.ChunkOffset, int.MaxValue)) &&
                 CurrentHeader.Type == PageHeaderType.DictionaryPage;
             _dictionaryPending = false;
             if (foundDictionary)
@@ -165,16 +163,16 @@ public struct ParquetPageCursor : IDisposable
                 $"Selected page offset {selected.Offset} is outside its column chunk.");
         if (selected.CompressedSize > int.MaxValue)
             throw new NotSupportedException("Pages larger than Int32.MaxValue are not supported.");
-        var readData = ReadPage(owner, checked((int)(selected.Offset - _chunk.ChunkOffset)),
+        var readData = ReadPage(owner, checked((long)(selected.Offset - _chunk.ChunkOffset)),
             checked((int)selected.CompressedSize), requireDataPage: true);
         _pendingPageOrdinal = -1;
         return readData;
     }
 
-    bool ReadPage(ParquetFileReader owner, int pageOffset, int? boundedPageLength = null,
+    bool ReadPage(ParquetFileReader owner, long pageOffset, int? boundedPageLength = null,
         bool requireDataPage = false)
     {
-        if ((uint)pageOffset >= (uint)_chunkLength)
+        if ((ulong)pageOffset >= (ulong)_chunkLength)
         {
             CurrentHeader = default;
             _payloadLength = 0;
@@ -188,7 +186,8 @@ public struct ParquetPageCursor : IDisposable
         _borrowedPayload = default;
         var pageFileOffset = _chunk.ChunkOffset + (ulong)pageOffset;
         var remainingChunkLength = _chunkLength - pageOffset;
-        var maxHeaderLength = remainingChunkLength;
+        // Pages are at most Int32.MaxValue bytes (the format stores their sizes as i32); only the chunk can be larger.
+        var maxHeaderLength = (int)Math.Min(remainingChunkLength, int.MaxValue);
         if (boundedPageLength.HasValue)
         {
             if (boundedPageLength.Value <= 0 || boundedPageLength.Value > remainingChunkLength)
@@ -203,12 +202,13 @@ public struct ParquetPageCursor : IDisposable
         if (requireDataPage && header.Type is not (PageHeaderType.DataPage or PageHeaderType.DataPageV2))
             throw new CorruptParquetException(
                 $"Indexed page at offset {pageFileOffset} has type '{header.Type}' instead of a data page.");
-        var totalPageLength = checked(header.HeaderLength + (int)header.CompressedPageSize);
+        // 64-bit, so a compressed size near Int32.MaxValue is reported by the bounds checks rather than overflowing.
+        var totalPageLength = (long)header.HeaderLength + header.CompressedPageSize;
         if (boundedPageLength.HasValue && totalPageLength > boundedPageLength.Value)
             throw new CorruptParquetException(
                 $"Page size {totalPageLength} exceeds its indexed compressed size {boundedPageLength.Value}.");
         var payloadOffset = pageOffset + header.HeaderLength;
-        if (header.CompressedPageSize > (uint)(_chunkLength - payloadOffset))
+        if (header.CompressedPageSize > _chunkLength - payloadOffset)
             throw new CorruptParquetException(
                 $"Page compressed size ({header.CompressedPageSize}) exceeds remaining column chunk buffer ({_chunkLength - payloadOffset}).");
 
@@ -297,7 +297,7 @@ public struct ParquetPageCursor : IDisposable
         return true;
     }
 
-    void CommitPage(PageHeader header, int payloadLength, int nextOffset, ulong dataValueCount)
+    void CommitPage(PageHeader header, int payloadLength, long nextOffset, ulong dataValueCount)
     {
         // An I/O failure must not advance this cursor past the page being read.
         CurrentHeader = header;
@@ -308,7 +308,14 @@ public struct ParquetPageCursor : IDisposable
 
     internal static void ValidateV2Levels(PageHeader header, ParquetColumnSchemaInfo column)
     {
-        if (header.Type != PageHeaderType.DataPageV2 || header.ValueCount == 0)
+        if (header.Type != PageHeaderType.DataPageV2)
+            return;
+        // The levels are stored uncompressed ahead of the values and count in both page sizes. Summing the two
+        // unsigned lengths in 64 bits keeps an oversized pair from overflowing the Int32 arithmetic of the decoders.
+        if ((ulong)header.RepetitionLevelsByteLength + header.DefinitionLevelsByteLength >
+            Math.Min(header.CompressedPageSize, header.UncompressedPageSize))
+            throw new CorruptParquetException("DataPageV2 level bytes exceed the page payload.");
+        if (header.ValueCount == 0)
             return;
         if (column.IsRepeated && header.RepetitionLevelsByteLength == 0)
             throw new CorruptParquetException("DataPageV2 repetition levels are empty for a nonempty page.");
