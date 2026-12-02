@@ -39,31 +39,6 @@ public sealed class RowGroupWriter
     public SerializedColumn<T> CreateSerializedColumn<T>(LeafColumn column)
         => _writer.CreateSerializedColumn<T>(column);
 
-    /// <summary>
-    /// The largest column chunk the reader accepts: it addresses a chunk with an <see cref="int"/>.
-    /// </summary>
-    internal const long MaxColumnChunkBytes = int.MaxValue;
-
-    static void ThrowIfColumnChunkTooLarge(Column column, PageList pages)
-    {
-        long total = 0;
-        for (var i = 0; i < pages.Count; i++)
-        {
-            ref var page = ref pages[i];
-            total += (long)page.Header.WrittenLength + page.Content.WrittenLength;
-        }
-
-        ThrowIfColumnChunkTooLarge(column.Name, total);
-    }
-
-    internal static void ThrowIfColumnChunkTooLarge(string columnName, long totalCompressedSize)
-    {
-        if (totalCompressedSize > MaxColumnChunkBytes)
-            throw new InvalidOperationException(
-                $"Column '{columnName}' would be written as a column chunk of {totalCompressedSize} bytes, above " +
-                $"the {MaxColumnChunkBytes} bytes Plank can read back. Write fewer rows per row group.");
-    }
-
     public void Write<T>(SerializedColumn<T> serialized)
     {
         _writer.ThrowIfDisposed();
@@ -115,8 +90,6 @@ public sealed class RowGroupWriter
         var dataPageCount = 0;
         var firstRowIndex = 0L;
         uint encodings = 0;
-        // Refuse before the first byte is written, so the row group and the pending column stay usable.
-        ThrowIfColumnChunkTooLarge(column, pages);
         for (var i = 0; i < pages.Count; i++)
         {
             ref var page = ref pages[i];
