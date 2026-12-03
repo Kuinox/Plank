@@ -99,6 +99,12 @@ override Plank.RowApi.PipelineRowWriterBase<TSlot>.OnSlotWritten(TSlot! slot) ->
 override Plank.RowApi.PipelineRowWriterBase<TSlot>.ResetSlotForReuse(TSlot! slot) -> void
 override Plank.RowApi.PipelineRowWriterBase<TSlot>.SerializeSlot(TSlot! slot) -> void
 override Plank.RowApi.PipelineRowWriterBase<TSlot>.WriteSerializedSlot(TSlot! slot, Plank.Writing.RowGroupWriter! rowGroupWriter) -> void
+Plank.RowApi.PipelineRowWriterBase<TSlot>.CommitFixedRows(TSlot! slot, int count, int rowsPerGroup) -> TSlot!
+Plank.RowApi.PipelineRowWriterBase<TSlot>.CommitVariableRows(TSlot! slot, int count, ulong rowsSizeBytes) -> TSlot!
+Plank.RowApi.PipelineRowWriterBase<TSlot>.RemainingRowGroupBytes.get -> ulong
+static Plank.RowApi.PipelineRowWriterBase<TSlot>.DiscardStoredRows(TSlot! slot, int start, int count) -> void
+static Plank.RowApi.PipelineRowWriterBase<TSlot>.GetFixedAppendRowCount(TSlot! slot, int remainingRows, int rowsPerGroup) -> int
+static Plank.RowApi.PipelineRowWriterBase<TSlot>.GetVariableAppendRowCount(TSlot! slot, int remainingRows) -> int
 Plank.RowApi.RowGroupWriterCore<TSlot>
 Plank.RowApi.RowGroupWriterCore<TSlot>.RowGroupWriterCore(Plank.Writing.RowGroupWriter! rowGroupWriter, TSlot! slot) -> void
 Plank.RowApi.RowGroupWriterCore<TSlot>.GetSlotForRow() -> TSlot!

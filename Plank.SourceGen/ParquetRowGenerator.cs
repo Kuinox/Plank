@@ -540,6 +540,8 @@ public sealed class ParquetRowGenerator : IIncrementalGenerator
         builder.AppendLine("            return slot;");
         builder.AppendLine("        }");
         builder.AppendLine();
+        RowAppendEmitter.AppendWriterMethod(builder, names, rowTypeName, rowSizePlan.IsFixed, rowSizePlan.FixedSizeExpression);
+        builder.AppendLine();
         builder.AppendLine("        /// <summary>Writes the buffered rows and the Parquet footer.</summary>");
         builder.AppendLine("        /// <remarks>Do not call this after the writer or one of its row setters has thrown: a setter can fail part way through a row, so the file is dead. Dispose the writer instead; disposing never writes the footer.</remarks>");
         builder.AppendLine("        public void Complete()");
@@ -644,19 +646,34 @@ public sealed class ParquetRowGenerator : IIncrementalGenerator
             builder.AppendLine();
             builder.AppendLine("        [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
             builder.AppendLine("        internal ulong GetRowSize(ulong fixedSizeBytes)");
+            builder.AppendLine("            => GetRowSize(fixedSizeBytes, Index);");
+            builder.AppendLine();
+            builder.AppendLine("        [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]");
+            builder.AppendLine("        internal ulong GetRowSize(ulong fixedSizeBytes, int index)");
             builder.AppendLine("        {");
             builder.AppendLine("            var size = fixedSizeBytes;");
             foreach (var columnIndex in rowSizePlan.VariableColumnIndices)
             {
                 var column = schemaColumns[columnIndex];
                 builder.Append("            size = checked(size + EstimateValueSize(")
-                    .Append(UncheckedBufferElement($"_column{columnIndex}", "Index"))
+                    .Append(UncheckedBufferElement($"_column{columnIndex}", "index"))
                     .Append(", global::Plank.Schema.ParquetPhysicalType.")
                     .Append(column.PhysicalType).Append(", ").Append(column.TypeLength).AppendLine("U));");
             }
             builder.AppendLine("            return size;");
             builder.AppendLine("        }");
         }
+        RowAppendEmitter.AppendStoreRows(builder, rowTypeName, () =>
+        {
+            // One loop per column: each stores into a single array, reading that property from every row.
+            for (var i = 0; i < columns.Length; i++)
+            {
+                var columnIndex = i;
+                RowAppendEmitter.AppendLoop(builder, [$"_column{columnIndex}"], padding => builder.Append(padding)
+                    .Append(RowAppendEmitter.StoreElement(0))
+                    .Append(" = row.").Append(EscapeIdentifier(columns[columnIndex].PropertyName)).AppendLine(";"));
+            }
+        });
         builder.AppendLine();
         builder.AppendLine("        protected override void OnBuffersResized()");
         builder.AppendLine("            => RefreshBuffers();");

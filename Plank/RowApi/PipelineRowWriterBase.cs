@@ -145,6 +145,12 @@ public abstract class PipelineRowWriterBase<TSlot> : RowWriterBase<TSlot>
     TSlot CommitFixedRowBoundary(TSlot slot, int rowsPerGroup)
     {
         slot.Next();
+        return CompleteFixedAdvance(slot, rowsPerGroup);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    TSlot CompleteFixedAdvance(TSlot slot, int rowsPerGroup)
+    {
         if (slot.Count < rowsPerGroup)
         {
             if (slot.IsFull)
@@ -178,6 +184,79 @@ public abstract class PipelineRowWriterBase<TSlot> : RowWriterBase<TSlot>
             return slot;
 
         return CommitVariableRowBoundary(slot);
+    }
+
+    /// <summary>The most rows one generated append step copies before committing them.</summary>
+    /// <remarks>Bounds the rows a variable-width step copies past a row-group boundary and then discards.</remarks>
+    const int AppendStepRows = 256;
+
+    /// <summary>Gets how many appended fixed-width rows the generated writer stores into the active slot in one step.</summary>
+    /// <param name="slot">The current active slot.</param>
+    /// <param name="remainingRows">The number of rows left to append.</param>
+    /// <param name="rowsPerGroup">The generated row-count cutoff for one row group.</param>
+    /// <returns>The number of rows to store from the slot's current index; they all fit before the slot fills or the row group ends.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    protected static int GetFixedAppendRowCount(TSlot slot, int remainingRows, int rowsPerGroup)
+        => GetAppendRowCount(slot, remainingRows, Math.Min(slot.Capacity, rowsPerGroup));
+
+    /// <summary>Gets how many appended variable-width rows the generated writer stores into the active slot in one step.</summary>
+    /// <param name="slot">The current active slot.</param>
+    /// <param name="remainingRows">The number of rows left to append.</param>
+    /// <returns>The number of rows to store from the slot's current index; they all fit in the slot.</returns>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    protected static int GetVariableAppendRowCount(TSlot slot, int remainingRows)
+        => GetAppendRowCount(slot, remainingRows, slot.Capacity);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static int GetAppendRowCount(TSlot slot, int remainingRows, int limit)
+    {
+        // The commit paths grow or replace a slot as soon as it is full, so this only fails on a broken slot.
+        var available = limit - slot.Count;
+        if (available <= 0)
+            throw new InvalidOperationException("No more row slots are available.");
+        return Math.Min(Math.Min(available, remainingRows), AppendStepRows);
+    }
+
+    /// <summary>Gets how many more buffered bytes the current row group accepts before its rows are flushed.</summary>
+    /// <remarks>A variable-width row is committed with the rows before it, so the row that reaches this budget is the last one of its row group.</remarks>
+    protected ulong RemainingRowGroupBytes
+        => _targetRowGroupSizeBytes > _bufferedSizeBytes ? _targetRowGroupSizeBytes - _bufferedSizeBytes : 0;
+
+    /// <summary>Commits fixed-width rows stored from the slot's current index and returns the slot prepared for the next row.</summary>
+    /// <param name="slot">The current active slot.</param>
+    /// <param name="count">The number of rows stored, as returned by <see cref="GetFixedAppendRowCount"/> or fewer.</param>
+    /// <param name="rowsPerGroup">The generated row-count cutoff for one row group.</param>
+    /// <returns>The slot prepared for the next row.</returns>
+    protected TSlot CommitFixedRows(TSlot slot, int count, int rowsPerGroup)
+    {
+        slot.Advance(count);
+        return CompleteFixedAdvance(slot, rowsPerGroup);
+    }
+
+    /// <summary>Commits variable-width rows stored from the slot's current index and returns the slot prepared for the next row.</summary>
+    /// <param name="slot">The current active slot.</param>
+    /// <param name="count">The number of rows to commit. Rows stored after them must be cleared with <see cref="DiscardStoredRows"/> first.</param>
+    /// <param name="rowsSizeBytes">The generated estimate of the committed rows' buffered size.</param>
+    /// <returns>The slot prepared for the next row.</returns>
+    protected TSlot CommitVariableRows(TSlot slot, int count, ulong rowsSizeBytes)
+    {
+        _bufferedSizeBytes = checked(_bufferedSizeBytes + rowsSizeBytes);
+        slot.Advance(count);
+        if (_bufferedSizeBytes < _targetRowGroupSizeBytes && !slot.IsFull)
+            return slot;
+
+        return CommitVariableRowBoundary(slot);
+    }
+
+    /// <summary>Clears rows stored past the slot's current index that the generated writer does not commit to it.</summary>
+    /// <param name="slot">The current active slot.</param>
+    /// <param name="start">The first stored row to clear.</param>
+    /// <param name="count">The number of rows to clear.</param>
+    protected static void DiscardStoredRows(TSlot slot, int start, int count)
+    {
+        if (start < slot.Count)
+            throw new ArgumentOutOfRangeException(nameof(start), start, "Committed rows cannot be discarded.");
+        slot.ClearRows(start, count);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

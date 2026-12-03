@@ -285,7 +285,7 @@ internal sealed class GeneratedNestedRowE2ETests
         }
     }
 
-    static int?[][]? CreateValues(int row)
+    internal static int?[][]? CreateValues(int row)
         => (row % 4) switch
         {
             0 => null,
@@ -294,7 +294,7 @@ internal sealed class GeneratedNestedRowE2ETests
             _ => [[row + 1]]
         };
 
-    static Dictionary<int, int?>? CreateScores(int row)
+    internal static Dictionary<int, int?>? CreateScores(int row)
         => (row % 4) switch
         {
             0 => null,
@@ -303,7 +303,7 @@ internal sealed class GeneratedNestedRowE2ETests
             _ => new Dictionary<int, int?> { [row] = row * 10 }
         };
 
-    static GeneratedNestedAddress? CreateLocation(int row)
+    internal static GeneratedNestedAddress? CreateLocation(int row)
         => row % 3 == 0
             ? null
             : new GeneratedNestedAddress
@@ -314,7 +314,7 @@ internal sealed class GeneratedNestedRowE2ETests
                 Token = CreateGuid(row + 10000)
             };
 
-    static List<GeneratedNestedEntry>? CreateItems(int row)
+    internal static List<GeneratedNestedEntry>? CreateItems(int row)
         => (row % 4) switch
         {
             0 => null,
@@ -327,7 +327,7 @@ internal sealed class GeneratedNestedRowE2ETests
             ]
         };
 
-    static List<string?>? CreateNames(int row)
+    internal static List<string?>? CreateNames(int row)
         => (row % 4) switch
         {
             0 => null,
@@ -336,7 +336,7 @@ internal sealed class GeneratedNestedRowE2ETests
             _ => [$"row-{row}"]
         };
 
-    static List<Guid?>? CreateIdentifiers(int row)
+    internal static List<Guid?>? CreateIdentifiers(int row)
         => (row % 4) switch
         {
             0 => null,
@@ -345,10 +345,10 @@ internal sealed class GeneratedNestedRowE2ETests
             _ => [CreateGuid(row)]
         };
 
-    static Guid CreateGuid(int row)
+    internal static Guid CreateGuid(int row)
         => new(row, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 
-    static List<DateOnly?>? CreateDates(int row)
+    internal static List<DateOnly?>? CreateDates(int row)
         => (row % 4) switch
         {
             0 => null,
@@ -357,7 +357,7 @@ internal sealed class GeneratedNestedRowE2ETests
             _ => [new DateOnly(2026, 1, 1).AddDays(row)]
         };
 
-    static List<DateTimeOffset?>? CreateInstants(int row)
+    internal static List<DateTimeOffset?>? CreateInstants(int row)
         => (row % 4) switch
         {
             0 => null,
@@ -366,7 +366,7 @@ internal sealed class GeneratedNestedRowE2ETests
             _ => [CreateInstant(row)]
         };
 
-    static List<TimeOnly?>? CreateTimes(int row)
+    internal static List<TimeOnly?>? CreateTimes(int row)
         => (row % 4) switch
         {
             0 => null,
@@ -375,7 +375,7 @@ internal sealed class GeneratedNestedRowE2ETests
             _ => [new TimeOnly(1, 2, 3).AddMinutes(row)]
         };
 
-    static List<DateTime?>? CreateTimestamps(int row)
+    internal static List<DateTime?>? CreateTimestamps(int row)
         => (row % 4) switch
         {
             0 => null,
@@ -384,7 +384,7 @@ internal sealed class GeneratedNestedRowE2ETests
             _ => [DateTime.UnixEpoch.AddMinutes(row)]
         };
 
-    static DateTimeOffset CreateInstant(int row)
+    internal static DateTimeOffset CreateInstant(int row)
         => new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.FromHours(2)).AddMinutes(row);
 
     static void AssertValues(int?[][]? actual, int?[][]? expected, int row)
