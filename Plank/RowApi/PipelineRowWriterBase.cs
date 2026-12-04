@@ -113,7 +113,13 @@ public abstract class PipelineRowWriterBase<TSlot> : RowWriterBase<TSlot>
 
     /// <inheritdoc />
     protected override void ResetSlotForReuse(TSlot slot)
-        => slot.ResetForReuse();
+        => slot.ResetForPipelineReuse();
+
+    private protected override bool SlotNeedsZeroing(TSlot slot)
+        => slot.HasPendingZeroRows;
+
+    private protected override void ZeroSlot(TSlot slot)
+        => slot.ZeroPendingRows();
 
     /// <inheritdoc />
     protected override string WorkerThreadNamePrefix { get; }

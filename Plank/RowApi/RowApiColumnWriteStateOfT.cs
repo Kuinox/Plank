@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Plank.Writing;
 
 namespace Plank.RowApi;
@@ -59,6 +60,18 @@ sealed class RowApiColumnWriteState<T> : RowApiColumnWriteState
     // assigns must be written with its default rather than with the value of an earlier row.
     internal override void ResetForReuse(int start, int count)
         => Array.Clear(Values, start, count);
+
+    internal override void ResetSlotDeferred(int count)
+    {
+        if (RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+            Array.Clear(Values, 0, count);
+    }
+
+    internal override void ZeroValues(int count)
+    {
+        if (!RuntimeHelpers.IsReferenceOrContainsReferences<T>())
+            Array.Clear(Values, 0, count);
+    }
 
     internal override ulong GetValueSize(int index)
         => RowValueSizeEstimator.Estimate(Values[index], _descriptor.Column.Column);
