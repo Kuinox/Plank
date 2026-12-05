@@ -225,6 +225,44 @@ public abstract class RowBufferSlot
         Index = 0;
     }
 
+    // Value-type rows left in place by ResetForPipelineReuse, written as default by ZeroPendingRows before reuse.
+    int _pendingZeroRows;
+
+    /// <summary>Whether value-type rows from an earlier use must be written as default before the slot takes new rows.</summary>
+    internal bool HasPendingZeroRows
+        => _pendingZeroRows != 0;
+
+    /// <summary>
+    /// Resets a pipeline slot for reuse without zeroing its value-type rows; they are recorded for
+    /// <see cref="ZeroPendingRows"/>. Every used row is recorded, whatever filled it: the next rows may come from
+    /// GetRow or a cursor, which can leave a column unassigned.
+    /// </summary>
+    internal void ResetForPipelineReuse()
+    {
+        if (_ownedBuffers is not null)
+        {
+            for (var i = 0; i < _ownedBuffers.Count; i++)
+                _ownedBuffers[i].Dispose();
+            _ownedBuffers.Clear();
+        }
+
+        for (var i = 0; i < _columns.Length; i++)
+            _columns[i].ResetSlotDeferred(Index);
+        _pendingZeroRows = Math.Max(_pendingZeroRows, Index);
+        Index = 0;
+    }
+
+    /// <summary>Writes the default value to the value-type rows recorded by <see cref="ResetForPipelineReuse"/>.</summary>
+    internal void ZeroPendingRows()
+    {
+        var count = _pendingZeroRows;
+        if (count == 0)
+            return;
+        for (var i = 0; i < _columns.Length; i++)
+            _columns[i].ZeroValues(count);
+        _pendingZeroRows = 0;
+    }
+
     internal void ClearRow(int index)
     {
         ValidateRowIndex(index);

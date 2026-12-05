@@ -53,6 +53,63 @@ internal sealed class GeneratedUnsetColumnReuseTests
             .ToArray();
         await Assert.That(actual).IsEquivalentTo(expected);
     }
+
+    // A slot filled by Append and then reused by GetRow rows that leave columns unassigned: those columns must read
+    // back as default, not as the appended values the recycled slot still holds.
+    [Test]
+    [Arguments(1, 1)]
+    [Arguments(1, 4)]
+    [Arguments(4, 1)]
+    [Arguments(4, 4)]
+    public async Task UnassignedColumnsAreWrittenAsDefaultAfterAppendOnlySlotReuse(int maxParallelism, int initialRowCapacity)
+    {
+        const int rounds = 12;
+        using var stream = new MemoryStream();
+        var expected = new List<(int Sequence, int Id, long? Maybe, double Measure, string? Text)>();
+        using (var writer = UnsetColumnReuseRow.CreateRowWriter(stream, new ParquetWriterOptions
+        {
+            TargetRowGroupSizeBytes = 1,
+            RowApiInitialRowCapacity = initialRowCapacity,
+            RowApiMaxParallelism = (uint)maxParallelism
+        }))
+        {
+            var sequence = 0;
+            for (var round = 0; round < rounds; round++)
+            {
+                // Full rows through Append, then rows through GetRow that assign only Sequence.
+                var appended = new UnsetColumnReuseRow[3];
+                for (var i = 0; i < appended.Length; i++)
+                {
+                    appended[i] = new UnsetColumnReuseRow
+                    {
+                        Sequence = sequence, Id = 1000 + sequence, Maybe = 2000 + sequence, Measure = 0.5 + sequence,
+                        Text = "text"
+                    };
+                    expected.Add((sequence, 1000 + sequence, 2000 + sequence, 0.5 + sequence, "text"));
+                    sequence++;
+                }
+                writer.Append(appended);
+                for (var i = 0; i < 2; i++)
+                {
+                    var row = writer.GetRow();
+                    row.Sequence = sequence;
+                    expected.Add((sequence, 0, null, 0, null));
+                    sequence++;
+                }
+            }
+            writer.Complete();
+        }
+
+        using var reader = UnsetColumnReuseRow.CreateRowReader(new MemoryStream(stream.ToArray(), writable: false));
+        var actual = new List<(int Sequence, int Id, long? Maybe, double Measure, string? Text)>();
+        while (reader.MoveNext())
+        {
+            var row = reader.Current;
+            actual.Add((row.Sequence, row.Id, row.Maybe, row.Measure, row.Text));
+        }
+
+        await Assert.That(actual).IsEquivalentTo(expected);
+    }
 }
 
 [ParquetSchema(AllowAllocatingValues = true)]

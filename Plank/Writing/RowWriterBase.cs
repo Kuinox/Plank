@@ -32,6 +32,8 @@ public abstract class RowWriterBase<TSlot> : IDisposable
     readonly object _writeGate;
     readonly SemaphoreSlim[] _workerReadySignals;
     readonly SemaphoreSlim _freeSignal;
+    // Filled slots queued for a worker and not yet taken; guarded by _gate, read without it as a load hint.
+    int _queuedReadySlots;
     bool _initialSlotTaken;
     bool _slotsInitialized;
     int _startedWorkerCount;
@@ -171,6 +173,15 @@ public abstract class RowWriterBase<TSlot> : IDisposable
     /// <summary>Resets a generated slot before it is reused.</summary>
     /// <param name="slot">The slot to reset.</param>
     protected abstract void ResetSlotForReuse(TSlot slot);
+    /// <summary>Whether a reset slot still holds rows that must be zeroed before it takes new rows.</summary>
+    private protected virtual bool SlotNeedsZeroing(TSlot slot)
+        => false;
+
+    /// <summary>Zeroes the rows a reset slot still holds. Runs on the thread that owns the slot at that moment.</summary>
+    private protected virtual void ZeroSlot(TSlot slot)
+    {
+    }
+
     /// <summary>Gets the name prefix used for serialization worker threads.</summary>
     protected virtual string WorkerThreadNamePrefix
         => "PlankRowApiWorker";
@@ -344,6 +355,7 @@ public abstract class RowWriterBase<TSlot> : IDisposable
                 _state = PipelineState.Disposed;
                 for (var i = 0; i < _workerReadySlots.Length; i++)
                     _workerReadySlots[i].Clear();
+                _queuedReadySlots = 0;
                 Monitor.PulseAll(_gate);
             }
 
@@ -441,11 +453,13 @@ public abstract class RowWriterBase<TSlot> : IDisposable
         if (!_slotOwners.TryGetValue(slot, out var workerIndex))
             throw new InvalidOperationException("The row-writer slot does not belong to this pipeline.");
         _workerReadySlots[workerIndex].Enqueue(new QueuedSlot(slot, _nextQueuedSequence++));
+        _queuedReadySlots++;
         _workerReadySignals[workerIndex].Release();
     }
 
     TSlot TakeFreeSlot()
     {
+        TSlot slot;
         while (true)
         {
             _freeSignal.Wait();
@@ -453,9 +467,16 @@ public abstract class RowWriterBase<TSlot> : IDisposable
             {
                 ThrowIfDisposed();
                 RethrowFault();
-                if (_freeSlots.Count != 0)
-                    return _freeSlots.Dequeue();
+                if (_freeSlots.Count == 0)
+                    continue;
+                slot = _freeSlots.Dequeue();
             }
+
+            // The workers had no time to zero this slot (they were busy, so the producer was waiting on them): zero
+            // it here, just before its rows are written again.
+            if (SlotNeedsZeroing(slot))
+                ZeroSlot(slot);
+            return slot;
         }
     }
 
@@ -496,6 +517,7 @@ public abstract class RowWriterBase<TSlot> : IDisposable
                     continue;
 
                 queuedSlot = readySlots.Dequeue();
+                _queuedReadySlots--;
             }
 
             try
@@ -578,6 +600,11 @@ public abstract class RowWriterBase<TSlot> : IDisposable
         try
         {
             ResetSlotForReuse(slot);
+            // No filled slot waits for a worker, so production is the bottleneck: zero now, off the producer's path.
+            // Otherwise the producer zeroes the slot when it takes it. The free-queue lock below orders this zeroing
+            // before any reuse.
+            if (Volatile.Read(ref _queuedReadySlots) == 0 && SlotNeedsZeroing(slot))
+                ZeroSlot(slot);
         }
         catch (Exception ex)
         {
