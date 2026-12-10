@@ -171,6 +171,15 @@ public abstract class RowWriterBase<TSlot> : IDisposable
     /// <summary>Resets a generated slot before it is reused.</summary>
     /// <param name="slot">The slot to reset.</param>
     protected abstract void ResetSlotForReuse(TSlot slot);
+    /// <summary>Whether a reset slot still holds rows that must be zeroed before it takes new rows.</summary>
+    private protected virtual bool SlotNeedsZeroing(TSlot slot)
+        => false;
+
+    /// <summary>Zeroes the rows a reset slot still holds. Runs on the producer when it takes the slot.</summary>
+    private protected virtual void ZeroSlot(TSlot slot)
+    {
+    }
+
     /// <summary>Gets the name prefix used for serialization worker threads.</summary>
     protected virtual string WorkerThreadNamePrefix
         => "PlankRowApiWorker";
@@ -446,6 +455,7 @@ public abstract class RowWriterBase<TSlot> : IDisposable
 
     TSlot TakeFreeSlot()
     {
+        TSlot slot;
         while (true)
         {
             _freeSignal.Wait();
@@ -453,9 +463,17 @@ public abstract class RowWriterBase<TSlot> : IDisposable
             {
                 ThrowIfDisposed();
                 RethrowFault();
-                if (_freeSlots.Count != 0)
-                    return _freeSlots.Dequeue();
+                if (_freeSlots.Count == 0)
+                    continue;
+                slot = _freeSlots.Dequeue();
             }
+
+            // Zero the recycled rows here, on the producer, just before it writes them again: they are then in this
+            // core's cache. Zeroing on the worker that recycled the slot measured slower even when the producer was
+            // the bottleneck (the producer then refills memory another core has just written).
+            if (SlotNeedsZeroing(slot))
+                ZeroSlot(slot);
+            return slot;
         }
     }
 
