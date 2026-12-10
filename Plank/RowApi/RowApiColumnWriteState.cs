@@ -22,7 +22,7 @@ abstract class RowApiColumnWriteState
 
     /// <summary>
     /// Releases what the rows reference before a pipeline slot is reused, leaving value-type rows to
-    /// <see cref="ZeroValues"/>, which the pipeline runs on whichever thread has time for it.
+    /// <see cref="ZeroValues"/>, which the pipeline runs on the producer just before the rows are written again.
     /// </summary>
     internal virtual void ResetSlotDeferred(int count)
         => ResetSlot(count);
