@@ -99,7 +99,7 @@ jobs:
               f"Plank.{version}.snupkg",
               f"Plank.SourceGen.{version}.nupkg",
               "Plank.Native.Zlib.1.3.1.1.nupkg",
-              "Plank.K4os.LZ4.1.3.8.1.nupkg",
+              "Plank.K4os.LZ4.1.3.8.2.nupkg",
           }
           actual_files = {path.name for path in directory.iterdir() if path.is_file()}
           if actual_files != expected_files:
@@ -136,9 +136,9 @@ jobs:
               "1.3.1.1",
           )
           verify_identity(
-              "Plank.K4os.LZ4.1.3.8.1.nupkg",
+              "Plank.K4os.LZ4.1.3.8.2.nupkg",
               "Plank.K4os.LZ4",
-              "1.3.8.1",
+              "1.3.8.2",
           )
           verify_identity(
               f"Plank.SourceGen.{version}.nupkg",
@@ -157,7 +157,7 @@ jobs:
           }
           expected_dependencies = {
               "Plank.Native.Zlib": "1.3.1.1",
-              "Plank.K4os.LZ4": "1.3.8.1",
+              "Plank.K4os.LZ4": "1.3.8.2",
               "Plank.SourceGen": version,
           }
           for package_id, expected_version in expected_dependencies.items():
@@ -183,7 +183,7 @@ jobs:
               if missing:
                   raise SystemExit(f"Native package is missing assets: {sorted(missing)}")
 
-          with ZipFile(directory / "Plank.K4os.LZ4.1.3.8.1.nupkg") as package:
+          with ZipFile(directory / "Plank.K4os.LZ4.1.3.8.2.nupkg") as package:
               required = {"lib/net10.0/Plank.K4os.LZ4.dll", "README.Plank.K4os.LZ4.md"}
               missing = required.difference(package.namelist())
               if missing:
@@ -253,7 +253,7 @@ jobs:
             --api-key "$NUGET_API_KEY" \
             --skip-duplicate
 
-          dotnet nuget push "artifacts/Plank.K4os.LZ4.1.3.8.1.nupkg" \
+          dotnet nuget push "artifacts/Plank.K4os.LZ4.1.3.8.2.nupkg" \
             --source "$source" \
             --api-key "$NUGET_API_KEY" \
             --skip-duplicate
