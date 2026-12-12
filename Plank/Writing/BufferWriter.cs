@@ -309,10 +309,9 @@ struct BufferWriter : IDisposable
     static int GetInitialSegmentCapacity(uint initialBufferBytes, uint chunkSizeBytes)
     {
         var count = (initialBufferBytes + chunkSizeBytes - 1) / chunkSizeBytes;
-        if (count > int.MaxValue)
-            throw new ArgumentOutOfRangeException(nameof(initialBufferBytes), initialBufferBytes,
-                $"Initial segment capacity must be <= {int.MaxValue}.");
-        return checked((int)count);
+        // Tiny chunks can imply millions of segments. Reserve enough for the default
+        // column buffer (640 segments), then let the table grow with actual use.
+        return (int)Math.Min(count, 1024u);
     }
 
     struct Segment
