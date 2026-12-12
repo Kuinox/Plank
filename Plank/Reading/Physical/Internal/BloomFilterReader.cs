@@ -49,12 +49,38 @@ static class BloomFilterReader
         }
     }
 
+    internal static uint ReadSerializedLength(ParquetFileReader reader, ParquetColumnChunkInfo chunk)
+    {
+        ValidateRange(chunk.BloomFilterOffset, 1, reader.Source.Length);
+        Span<byte> prefix = stackalloc byte[HeaderReadSize];
+        var prefixLength = ReadPrefix(reader, chunk, prefix);
+        if (chunk.BloomFilterLength > HeaderReadSize &&
+            CompactStructLength.Measure(prefix, out _, out _) == CompactStructLength.Result.NeedMore)
+        {
+            // A header with extension fields may not fit the normal probe.
+            using var filter = OpenKnownLength(reader, chunk);
+            return chunk.BloomFilterLength;
+        }
+        var headerLength = ReadHeader(prefix[..prefixLength], out var bitsetLength);
+        var length = checked((uint)(headerLength + bitsetLength));
+        if (chunk.BloomFilterLength != 0 && length != chunk.BloomFilterLength)
+            throw new CorruptParquetException("Bloom-filter length does not match its header and bitset.");
+        return length;
+    }
+
+    static int ReadPrefix(ParquetFileReader reader, ParquetColumnChunkInfo chunk, Span<byte> prefix)
+    {
+        var available = chunk.BloomFilterLength != 0
+            ? chunk.BloomFilterLength : reader.Source.Length - chunk.BloomFilterOffset;
+        var length = (int)Math.Min((ulong)prefix.Length, available);
+        reader.Source.ReadExactly(chunk.BloomFilterOffset, prefix[..length]);
+        return length;
+    }
+
     static ParquetBloomFilter OpenWithoutLength(ParquetFileReader reader, ParquetColumnChunkInfo chunk)
     {
-        var available = reader.Source.Length - chunk.BloomFilterOffset;
-        var prefixLength = checked((int)Math.Min((ulong)HeaderReadSize, available));
         Span<byte> prefix = stackalloc byte[HeaderReadSize];
-        reader.Source.ReadExactly(chunk.BloomFilterOffset, prefix[..prefixLength]);
+        var prefixLength = ReadPrefix(reader, chunk, prefix);
         var headerLength = ReadHeader(prefix[..prefixLength], out var bitsetLength);
         ValidateRange(chunk.BloomFilterOffset + checked((ulong)headerLength), checked((uint)bitsetLength),
             reader.Source.Length);

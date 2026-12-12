@@ -341,6 +341,59 @@ internal sealed class MergeFileTests
         await Assert.That(ReadValues(file.ToArray(), schema)).IsEquivalentTo([1, 2]);
     }
 
+    [Test]
+    [Arguments("chunk")]
+    [Arguments("bloom")]
+    [Arguments("index")]
+    public void RejectsInvalidImportRangesBeforeChangingDestination(string field)
+    {
+        var schema = new ParquetSchema([
+            ColumnDefinition.RequiredLeaf("Value", ParquetPhysicalType.Int32,
+                new ColumnOptions(encodings: [EncodingKind.Plain],
+                    bloomFilter: new ParquetBloomFilterOptions { ExpectedDistinctValueCount = 8 }))
+        ]);
+        var bytes = WriteFile(schema, Enumerable.Range(1, 50).ToArray(), new ParquetWriterOptions
+        {
+            WritePageIndexes = field == "index", Compression = CompressionKind.None
+        });
+        using var reader = new ParquetFileReader();
+        reader.Reset(new MemoryReadSource(bytes));
+        var chunk = reader.Metadata.ColumnChunk(0, 0);
+        var footer = bytes.AsSpan((int)reader.Metadata.FooterOffset);
+        if (field == "bloom")
+        {
+            // Redirect the filter to the data page, keeping the serialized length intact.
+            byte[] pattern = [0x26, .. EncodeCompactInteger((long)chunk.BloomFilterOffset), 0x15];
+            var position = footer.IndexOf(pattern);
+            var insideData = EncodeCompactInteger((long)(chunk.ChunkOffset + chunk.TotalCompressedSize - 8));
+            if (position < 0 || insideData.Length != pattern.Length - 2)
+                throw new InvalidOperationException("Expected a replaceable Bloom offset.");
+            insideData.CopyTo(footer[(position + 1)..]);
+        }
+        else
+        {
+            // Shorten the only page by one byte in the footer or offset index.
+            var index = field == "index";
+            var section = index ? bytes.AsSpan((int)chunk.OffsetIndexOffset, (int)chunk.OffsetIndexLength) : footer;
+            var size = EncodeCompactInteger((long)chunk.TotalCompressedSize);
+            byte[] pattern = index ? [0x15, .. size] : [0x16, .. size, 0x16, .. size];
+            var position = section.IndexOf(pattern);
+            if (position < 0)
+                throw new InvalidOperationException("Expected a compressed size field.");
+            section[position + pattern.Length - size.Length] -= 2;
+        }
+
+        using var destination = new MemoryParquetSource([1, 2, 3]);
+        Assert.Throws<CorruptParquetException>(() => schema.CreateMerger(new MemoryReadSource(bytes), destination));
+        if (!destination.ToArray().AsSpan().SequenceEqual(new byte[] { 1, 2, 3 }))
+            throw new InvalidOperationException("Merge truncated the destination before validation.");
+        using var existing = new MemoryParquetSource(bytes);
+        Assert.Throws<CorruptParquetException>(() => schema.CreateMerger(existing));
+        Assert.Throws<CorruptParquetException>(() => schema.CreateAppender(new MemoryReadSource(bytes), destination));
+        Assert.Throws<CorruptParquetException>(() => schema.CreateAppender(new MemoryReadSource(bytes), destination,
+            new ParquetAppendOptions { AppendToLatestRowGroup = true }));
+    }
+
     static byte[] WriteFile(ParquetSchema schema, int[] values, ParquetWriterOptions options)
     {
         using var destination = new MemoryStream();
