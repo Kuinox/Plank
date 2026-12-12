@@ -4,7 +4,9 @@ namespace Plank.Schema;
 
 static class ParquetDecimalConverter
 {
-    const int MaximumClrPrecision = 29;
+    // All unscaled values up to this precision fit Int128. FromUnscaled checks
+    // whether each value can be represented exactly as a System.Decimal.
+    const int MaximumSupportedPrecision = 38;
     const int MaximumClrScale = 28;
 
     internal static LogicalType.Decimal RequireLogicalType(Column column)
@@ -12,9 +14,9 @@ static class ParquetDecimalConverter
         if (column.LogicalType is not LogicalType.Decimal decimalType)
             throw new InvalidOperationException(
                 $"Column '{column.Name}' must declare a decimal logical type to use System.Decimal values.");
-        if (decimalType.Precision > MaximumClrPrecision)
+        if (decimalType.Precision > MaximumSupportedPrecision)
             throw new NotSupportedException(
-                $"Column '{column.Name}' has decimal precision {decimalType.Precision}; System.Decimal supports at most {MaximumClrPrecision} digits.");
+                $"Column '{column.Name}' has decimal precision {decimalType.Precision}; typed decimal conversion supports at most {MaximumSupportedPrecision} digits.");
         if (decimalType.Scale > MaximumClrScale)
             throw new NotSupportedException(
                 $"Column '{column.Name}' has decimal scale {decimalType.Scale}; System.Decimal supports at most scale {MaximumClrScale}.");
