@@ -11,6 +11,12 @@ static class DeltaLengthByteArrayEncoding
         where T : notnull
     {
         RequireByteArrayColumn(column);
+        if (typeof(T) == typeof(decimal))
+        {
+            DeltaByteArrayEncoding.WriteDecimals(column, Unsafe.As<ReadOnlySpan<T>, ReadOnlySpan<decimal>>(ref values),
+                bufferWriters, ref writer, usePrefixes: false);
+            return;
+        }
         if (typeof(T) == typeof(byte[]))
         {
             WriteRequiredByteArrayPayloads(column,

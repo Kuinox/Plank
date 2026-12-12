@@ -12,6 +12,12 @@ static class DeltaByteArrayEncoding
         where T : notnull
     {
         RequireByteArrayColumn(column);
+        if (typeof(T) == typeof(decimal))
+        {
+            WriteDecimals(column, Unsafe.As<ReadOnlySpan<T>, ReadOnlySpan<decimal>>(ref values),
+                bufferWriters, ref writer, usePrefixes: true);
+            return;
+        }
         if (typeof(T) == typeof(byte[]))
         {
             WriteRequiredByteArrayPayloads(column,
@@ -28,6 +34,43 @@ static class DeltaByteArrayEncoding
 
         throw new InvalidOperationException(
             $"Column '{column.Name}' expects '{ParquetPhysicalType.ByteArray}' values, but got '{typeof(T)}'.");
+    }
+
+    internal static void WriteDecimals(Column column, ReadOnlySpan<decimal> values, BufferWriterFactory bufferWriters,
+        ref BufferWriter writer, bool usePrefixes)
+    {
+        // The unscaled signed integer fits in Int128, so each length fits in a byte. Keep the
+        // length streams and the concatenated suffixes in one page-local rent.
+        const int width = 16;
+        var prefixCount = usePrefixes ? values.Length : 0;
+        var size = checked(prefixCount + values.Length * (width + 1));
+        using var buffer = bufferWriters.RentScratch((uint)Math.Max(size, 1));
+        var prefixes = buffer.Span[..prefixCount];
+        var lengths = buffer.Span.Slice(prefixCount, values.Length);
+        var suffixes = buffer.Span[(prefixCount + values.Length)..];
+        Span<byte> previous = stackalloc byte[width];
+        Span<byte> current = stackalloc byte[width];
+        var previousLength = 0;
+        var offset = 0;
+        for (var i = 0; i < values.Length; i++)
+        {
+            var length = ParquetDecimalConverter.WriteBigEndian(values[i], column, current);
+            var prefix = 0;
+            if (usePrefixes)
+            {
+                prefix = previous[..previousLength].CommonPrefixLength(current[..length]);
+                prefixes[i] = (byte)prefix;
+                current[..length].CopyTo(previous);
+                previousLength = length;
+            }
+            lengths[i] = (byte)(length - prefix);
+            current[prefix..length].CopyTo(suffixes[offset..]);
+            offset += length - prefix;
+        }
+        if (usePrefixes)
+            DeltaBinaryPackedEncoding.WriteByteValuesAsInt32(prefixes, ref writer);
+        DeltaBinaryPackedEncoding.WriteByteValuesAsInt32(lengths, ref writer);
+        writer.Write(suffixes[..offset]);
     }
 
     // Required byte[] is a shared-generic reference-type instantiation. A concrete loop avoids the
