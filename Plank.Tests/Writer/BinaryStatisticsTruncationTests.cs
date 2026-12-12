@@ -33,6 +33,29 @@ internal sealed class BinaryStatisticsTruncationTests
     }
 
     [Test]
+    public void FixedLengthBoundsKeepTheirDeclaredWidth()
+    {
+        const int width = 5000;
+        var schema = new ParquetSchema([ColumnDefinition.RequiredLeaf("value", ParquetPhysicalType.FixedLenByteArray,
+            new ColumnOptions(typeLength: width))]);
+        var low = Repeat(1, width);
+        var high = Repeat(2, width);
+        using var reader = schema.CreateReader(new MemoryStream(Write([high, low], schema)));
+        var metadata = reader.RowGroups[0].GetColumnMetadata(0);
+        if (!metadata.Statistics.IsMinimumExact || !metadata.Statistics.IsMaximumExact)
+            throw new InvalidOperationException("Fixed-length statistics must be marked exact.");
+        AssertBounds(metadata.Statistics);
+        using var pages = metadata.OpenPages();
+        AssertBounds(pages[0].Statistics);
+
+        void AssertBounds(Plank.Reading.Logical.ParquetStatistics statistics)
+        {
+            if (!statistics.Minimum.SequenceEqual(low) || !statistics.Maximum.SequenceEqual(high))
+                throw new InvalidOperationException("Fixed-length bounds must have their declared width.");
+        }
+    }
+
+    [Test]
     public void ShortBoundsStayExact()
     {
         var file = Write(["abc"u8.ToArray(), "xyz"u8.ToArray()]);
@@ -102,9 +125,9 @@ internal sealed class BinaryStatisticsTruncationTests
     static ParquetSchema Schema()
         => new([ColumnDefinition.RequiredLeaf("value", ParquetPhysicalType.ByteArray)]);
 
-    static byte[] Write(byte[][] values)
+    static byte[] Write(byte[][] values, ParquetSchema? schema = null)
     {
-        var schema = Schema();
+        schema ??= Schema();
         using var stream = new MemoryStream();
         var writer = schema.CreateWriter(stream, new ParquetWriterOptions { Compression = CompressionKind.None });
         var column = writer.CreateSerializedColumn<byte[]>(schema.LeafColumns[0]);

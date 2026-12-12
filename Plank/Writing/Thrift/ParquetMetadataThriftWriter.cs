@@ -18,7 +18,7 @@ static class ParquetMetadataThriftWriter
     internal static void WriteDataPageHeaderV2(ref BufferWriter destination, uint rowCount, uint valueCount, uint nullCount,
         uint repetitionLevelsByteLength, uint definitionLevelsByteLength, EncodingKind encoding, int uncompressedPageSize,
         int compressedPageSize, bool isCompressed, in ColumnStatistics statistics, uint? crc,
-        bool writeLegacyBinaryStatistics = false)
+        Column? column = null)
     {
         var writer = new CompactWriter(ref destination);
         var previous = writer.BeginStruct();
@@ -37,7 +37,7 @@ static class ParquetMetadataThriftWriter
         writer.WriteFieldI32(5, checked((int)definitionLevelsByteLength));
         writer.WriteFieldI32(6, checked((int)repetitionLevelsByteLength));
         writer.WriteFieldBool(7, isCompressed);
-        WriteStatistics(ref writer, 8, statistics, writeLegacyBinaryStatistics);
+        WriteStatistics(ref writer, 8, statistics, column);
         writer.EndStruct(previousData);
 
         writer.EndStruct(previous);
@@ -45,7 +45,7 @@ static class ParquetMetadataThriftWriter
 
     internal static void WriteDataPageHeaderV1(ref BufferWriter destination, uint valueCount, EncodingKind encoding,
         int uncompressedPageSize, int compressedPageSize, in ColumnStatistics statistics, uint? crc,
-        bool writeLegacyBinaryStatistics = false)
+        Column? column = null)
     {
         var writer = new CompactWriter(ref destination);
         var previous = writer.BeginStruct();
@@ -61,7 +61,7 @@ static class ParquetMetadataThriftWriter
         writer.WriteFieldI32(2, GetEncoding(encoding));
         writer.WriteFieldI32(3, GetEncoding(EncodingKind.Rle));
         writer.WriteFieldI32(4, GetEncoding(EncodingKind.Rle));
-        WriteStatistics(ref writer, 5, statistics, writeLegacyBinaryStatistics);
+        WriteStatistics(ref writer, 5, statistics, column);
         writer.EndStruct(previousData);
 
         writer.EndStruct(previous);
@@ -746,7 +746,7 @@ static class ParquetMetadataThriftWriter
         writer.WriteFieldI64(9, metadata.DataPageOffset);
         if (metadata.HasDictionaryPage)
             writer.WriteFieldI64(11, metadata.DictionaryPageOffset);
-        WriteStatistics(ref writer, 12, metadata.Statistics, HasSignedBinaryStatisticsOrder(column));
+        WriteStatistics(ref writer, 12, metadata.Statistics, column);
         if (metadata.BloomFilterLength > 0)
         {
             writer.WriteFieldI64(14, metadata.BloomFilterOffset);
@@ -816,12 +816,11 @@ static class ParquetMetadataThriftWriter
     static long GetColumnChunkStartOffset(in ColumnChunkMetadata metadata)
         => metadata.HasDictionaryPage ? metadata.DictionaryPageOffset : metadata.DataPageOffset;
 
-    // Most binary types sort as unsigned bytes. DECIMAL is signed, even when physically binary.
-    internal static bool HasSignedBinaryStatisticsOrder(Column column)
-        => column.LogicalType is LogicalType.Decimal;
+    // Fixed-length statistics must have type_length bytes. DECIMAL uses signed rather than bytewise order.
+    internal static bool CanTruncateBinaryBounds(Column? column)
+        => column?.PhysicalType == ParquetPhysicalType.ByteArray && column.LogicalType is not LogicalType.Decimal;
 
-    static void WriteStatistics(ref CompactWriter writer, int fieldId, in ColumnStatistics statistics,
-        bool writeLegacyBinaryStatistics)
+    static void WriteStatistics(ref CompactWriter writer, int fieldId, in ColumnStatistics statistics, Column? column)
     {
         if (!statistics.HasStatistics)
             return;
@@ -832,7 +831,7 @@ static class ParquetMetadataThriftWriter
         {
             ColumnStatistics.ColumnStatisticsValueKind.None or ColumnStatistics.ColumnStatisticsValueKind.UInt32
                 or ColumnStatistics.ColumnStatisticsValueKind.UInt64 => false,
-            ColumnStatistics.ColumnStatisticsValueKind.Binary => writeLegacyBinaryStatistics,
+            ColumnStatistics.ColumnStatisticsValueKind.Binary => column?.LogicalType is LogicalType.Decimal,
             _ => true
         };
         if (writeLegacyMinMax)
@@ -843,9 +842,8 @@ static class ParquetMetadataThriftWriter
         writer.WriteFieldI64(3, statistics.NullCount);
         if (statistics.DistinctCount >= 0)
             writer.WriteFieldI64(4, statistics.DistinctCount);
-        if (statistics.ValueKind == ColumnStatistics.ColumnStatisticsValueKind.Binary && !writeLegacyBinaryStatistics)
+        if (statistics.ValueKind == ColumnStatistics.ColumnStatisticsValueKind.Binary && CanTruncateBinaryBounds(column))
         {
-            // Not a signed (DECIMAL) order, so a long bound can be shortened.
             Span<byte> scratch = stackalloc byte[ColumnStatistics.MaxBinaryBoundLength];
             statistics.GetTruncatedBinaryBounds(scratch, out var min, out var max, out var minExact,
                 out var maxExact);
