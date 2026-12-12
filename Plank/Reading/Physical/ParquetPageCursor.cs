@@ -275,7 +275,7 @@ public struct ParquetPageCursor : IDisposable
 
         if (compressedLength > 0)
         {
-            using var compressed = owner.BufferPool.Rent(checked((uint)compressedLength));
+            using var compressed = RentPayloadBuffer(owner.BufferPool, compressedLength);
             var compressedPayload = compressed.Span[..compressedLength];
             owner.Source.ReadExactly(sourceOffset, compressedPayload);
             if (verifyPageCrc)
@@ -366,7 +366,15 @@ public struct ParquetPageCursor : IDisposable
             return;
 
         ReturnPayloadBuffer();
-        _payloadBuffer = owner.BufferPool.Rent(checked((uint)length));
+        _payloadBuffer = RentPayloadBuffer(owner.BufferPool, length);
+    }
+
+    static ParquetBuffer RentPayloadBuffer(IParquetBufferPool pool, int length)
+    {
+        if (length > DefaultParquetBufferPool.MaximumRentByteLength && pool is DefaultParquetBufferPool)
+            throw new NotSupportedException(
+                $"Page payload of {length} bytes exceeds the default buffer pool limit of {DefaultParquetBufferPool.MaximumRentByteLength} bytes.");
+        return pool.Rent(checked((uint)length));
     }
 
     void ReturnPayloadBuffer()
