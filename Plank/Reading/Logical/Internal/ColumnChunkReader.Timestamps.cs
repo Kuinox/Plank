@@ -51,6 +51,15 @@ static partial class ColumnChunkReader
             => raw / 100 + DateTime.UnixEpoch.Ticks;
     }
 
+    internal static long DecodeTimestampTicks(long raw, LogicalType? logicalType)
+        => GetTimestampLogicalType(logicalType).Unit switch
+        {
+            TimeUnit.Millis => MillisTimestamp.ToTicks(raw),
+            TimeUnit.Micros => MicrosTimestamp.ToTicks(raw),
+            TimeUnit.Nanos => NanosTimestamp.ToTicks(raw),
+            _ => throw new CorruptParquetException("Invalid timestamp unit.")
+        };
+
     static long DecodeInt96Ticks(ReadOnlySpan<byte> bytes)
     {
         var nanos = BinaryPrimitives.ReadInt64LittleEndian(bytes);

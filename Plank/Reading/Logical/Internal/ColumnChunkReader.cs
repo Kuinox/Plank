@@ -2967,7 +2967,7 @@ static partial class ColumnChunkReader
     // — or overflow first, with OverflowException. Neither is what callers of the
     // reader are told to catch, so each conversion is range-checked here and a
     // value that cannot be represented is reported as the corrupt data it is.
-    static DateOnly DecodeDate(int days)
+    internal static DateOnly DecodeDate(int days)
     {
         var dayNumber = (long)UnixEpochDate.DayNumber + days;
         if (dayNumber < 0 || dayNumber > DateOnly.MaxValue.DayNumber)
@@ -2976,7 +2976,7 @@ static partial class ColumnChunkReader
         return DateOnly.FromDayNumber((int)dayNumber);
     }
 
-    static TimeOnly DecodeTime(long raw, LogicalType? logicalType)
+    internal static TimeOnly DecodeTime(long raw, LogicalType? logicalType)
     {
         var ticks = logicalType switch
         {
