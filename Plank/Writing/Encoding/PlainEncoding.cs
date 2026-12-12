@@ -724,16 +724,21 @@ static class PlainEncoding
         return true;
     }
 
-    static void WriteByteArrayValues<T>(Column column, ReadOnlySpan<T> values, ref BufferWriter writer)
+    internal static void WriteByteArrayValues<T>(Column column, ReadOnlySpan<T> values, ref BufferWriter writer,
+        int knownPayloadBytes = -1)
         where T : notnull
     {
         if (typeof(T) == typeof(decimal))
         {
             var decimalValues = Unsafe.As<ReadOnlySpan<T>, ReadOnlySpan<decimal>>(ref values);
-            var byteCount = 0;
-            for (var i = 0; i < decimalValues.Length; i++)
-                byteCount = checked(byteCount + sizeof(int) +
-                    ParquetDecimalConverter.GetByteCount(decimalValues[i], column));
+            var byteCount = knownPayloadBytes;
+            if (byteCount < 0)
+            {
+                byteCount = 0;
+                for (var i = 0; i < decimalValues.Length; i++)
+                    byteCount = checked(byteCount + sizeof(int) +
+                        ParquetDecimalConverter.GetByteCount(decimalValues[i], column));
+            }
             if (byteCount == 0)
                 return;
 
@@ -754,14 +759,14 @@ static class PlainEncoding
         if (typeof(T) == typeof(byte[]))
         {
             WriteRequiredByteArrayPayloads(column,
-                Unsafe.As<ReadOnlySpan<T>, ReadOnlySpan<byte[]>>(ref values), ref writer);
+                Unsafe.As<ReadOnlySpan<T>, ReadOnlySpan<byte[]>>(ref values), knownPayloadBytes, ref writer);
             return;
         }
 
         if (typeof(T) == typeof(ReadOnlyMemory<byte>))
         {
             WriteLengthPrefixedPayloads<ReadOnlyMemory<byte>, RequiredMemoryRow>(column,
-                Unsafe.As<ReadOnlySpan<T>, ReadOnlySpan<ReadOnlyMemory<byte>>>(ref values), -1, ref writer);
+                Unsafe.As<ReadOnlySpan<T>, ReadOnlySpan<ReadOnlyMemory<byte>>>(ref values), knownPayloadBytes, ref writer);
             return;
         }
 
@@ -772,14 +777,17 @@ static class PlainEncoding
     // Required byte[] is a shared-generic reference-type instantiation. Keeping its hot loop
     // concrete lets the JIT eliminate the row-shape dispatch and recover the pre-unification path.
     static void WriteRequiredByteArrayPayloads(Column column, ReadOnlySpan<byte[]> values,
-        ref BufferWriter writer)
+        int byteCount, ref BufferWriter writer)
     {
-        var byteCount = 0;
-        for (var i = 0; i < values.Length; i++)
+        if (byteCount < 0)
         {
-            var value = values[i] ?? throw new InvalidOperationException(
-                $"Column '{column.Name}' does not support null values.");
-            byteCount = checked(byteCount + sizeof(int) + value.Length);
+            byteCount = 0;
+            for (var i = 0; i < values.Length; i++)
+            {
+                var value = values[i] ?? throw new InvalidOperationException(
+                    $"Column '{column.Name}' does not support null values.");
+                byteCount = checked(byteCount + sizeof(int) + value.Length);
+            }
         }
 
         if (byteCount == 0)

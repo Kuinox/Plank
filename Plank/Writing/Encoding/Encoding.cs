@@ -2575,6 +2575,52 @@ static class Encoding
             definitionLevel: 1);
     }
 
+    // A dictionary cannot be split across pages. Size the distinct values before reserving its payload,
+    // then pass that size to PLAIN so it need not walk the variable-length values a second time.
+    static bool TryWriteDictionaryValues<T>(Column column, ReadOnlySpan<T> values, PageStrategyContext context,
+        DictionaryMode mode, ref BufferWriter writer) where T : notnull
+    {
+        if (column.PhysicalType is not (ParquetPhysicalType.ByteArray or ParquetPhysicalType.FixedLenByteArray))
+        {
+            PlainEncoding.WriteValues(column, values, ref writer);
+            return true;
+        }
+
+        long bytes = 0;
+        if (column.PhysicalType == ParquetPhysicalType.FixedLenByteArray)
+            bytes = (long)values.Length * EncodingPrimitives.GetFixedLength(column);
+        else if (typeof(T) == typeof(byte[]))
+        {
+            // Keep the shared-generic byte[] sizing loop concrete, as in PlainEncoding.
+            bytes = (long)values.Length * sizeof(int);
+            foreach (var value in Unsafe.As<ReadOnlySpan<T>, ReadOnlySpan<byte[]>>(ref values))
+            {
+                if (value is null)
+                    ByteArrayRows.ThrowNullValue(column);
+                bytes += value!.Length;
+            }
+        }
+        else
+        {
+            foreach (var value in values)
+                bytes += GetVariablePlainValueBytes(column, value);
+        }
+
+        if (bytes > context.DictionaryPageByteLimit)
+        {
+            if (mode == DictionaryMode.Forced)
+                throw new NotSupportedException($"Column '{column.Name}' requires a dictionary larger than " +
+                    $"the page limit of {context.DictionaryPageByteLimit} bytes.");
+            return false;
+        }
+
+        if (column.PhysicalType == ParquetPhysicalType.ByteArray)
+            PlainEncoding.WriteByteArrayValues(column, values, ref writer, (int)bytes);
+        else
+            PlainEncoding.WriteValues(column, values, ref writer);
+        return true;
+    }
+
     static bool TryWriteDictionaryPage<T>(BufferWriterFactory bufferWriters, Column column, ReadOnlySpan<T> values,
         PageStrategyContext strategyContext, PageList pages, ReusableDictionaryState<T> dictionaryState,
         out int dictionaryValueCount, out ParquetBuffer dictionaryIndexesBuffer,
@@ -2735,7 +2781,14 @@ static class Encoding
 
             if (timestamp is null)
             {
-                PlainEncoding.WriteValues(column, dictionaryState.AsSpan(), ref dictionaryPage.Content);
+                if (!TryWriteDictionaryValues(column, dictionaryState.AsSpan(), strategyContext, dictionaryMode,
+                        ref dictionaryPage.Content))
+                {
+                    dictionaryPage.Header.Reset();
+                    dictionaryPage.Content.Reset();
+                    pages.RemoveLast();
+                    return false;
+                }
             }
             else
             {
@@ -3158,7 +3211,8 @@ static class Encoding
                     presentCount, strategy)
                 : BuildOptionalDictionaryIndexes<TRow, TValue, TProbe>(values, indexes, dictionaryState,
                     dictionaryMode, presentCount, strategy);
-            if (!kept)
+            if (!kept || !TryWriteDictionaryValues(column, dictionaryState.AsSpan(), strategyContext, dictionaryMode,
+                    ref dictionaryPage.Content))
             {
                 dictionaryPage.Header.Reset();
                 dictionaryPage.Content.Reset();
@@ -3166,7 +3220,6 @@ static class Encoding
                 return false;
             }
 
-            PlainEncoding.WriteValues(column, dictionaryState.AsSpan(), ref dictionaryPage.Content);
             dictionaryPage.SetDictionaryPageMetadata(checked((uint)dictionaryState.Count));
             dictionaryValueCount = dictionaryState.Count;
             dictionaryIndexesBuffer = rentedIndexesBuffer;
