@@ -42,7 +42,7 @@ static class PageMetadataReader
                         ref statisticsBuilder);
             }
             else
-                ScanPageLocations(reader, chunk, definition, reader.BufferPool, ref entries, ref capacity, ref count,
+                ScanPageLocations(reader, chunk, definition, rowCount, reader.BufferPool, ref entries, ref capacity, ref count,
                     columnIndex.IsEmpty, ref statisticsBuilder);
 
             DeriveRowCounts(Entries(entries, count), rowCount);
@@ -278,7 +278,7 @@ static class PageMetadataReader
             throw new CorruptParquetException("Offset index contains trailing bytes.");
     }
 
-    static void ScanPageLocations(ParquetFileReader reader, ParquetColumnChunkInfo chunk, LeafColumn definition,
+    static void ScanPageLocations(ParquetFileReader reader, ParquetColumnChunkInfo chunk, LeafColumn definition, ulong rowCount,
         IParquetBufferPool pool, ref ParquetBuffer entries, ref int capacity, ref int count,
         bool copyHeaderStatistics, ref StatisticsBufferBuilder statisticsBuilder)
     {
@@ -290,6 +290,9 @@ static class PageMetadataReader
         var chunkLength = checked((long)chunk.TotalCompressedSize);
         var offset = 0L;
         var dataPageCount = 0;
+        var scannedValues = 0UL;
+        var scannedRows = 0UL;
+        var rowsKnown = true;
         while (offset < chunkLength)
         {
             var header = ReadPageHeader(reader, chunk.ChunkOffset + (ulong)offset, (int)Math.Min(chunkLength - offset, int.MaxValue),
@@ -308,16 +311,16 @@ static class PageMetadataReader
                 entry.HasLocation = true;
                 if (copyHeaderStatistics)
                     entry.Statistics = headerStatistics;
-                var pageRowCount = header.Type == PageHeaderType.DataPageV2
-                    ? header.RowCount
-                    : definition.Options.Repetition == ParquetRepetition.Repeated ? 0U : header.ValueCount;
-                // 0 means unknown for repeated V1 pages, whose headers carry no row count, but a page without
-                // values (Arrow writes such pages) holds no rows whatever its version.
-                if (pageRowCount != 0 || header.ValueCount == 0)
+                scannedValues += header.ValueCount;
+                // Nonempty repeated V1 pages have no row count. Still validate the value total for these chunks.
+                if (header.Type == PageHeaderType.DataPageV2 || definition.MaxRepetitionLevel == 0 || header.ValueCount == 0)
                 {
-                    entry.RowCount = pageRowCount;
+                    entry.RowCount = header.Type == PageHeaderType.DataPageV2 ? header.RowCount : header.ValueCount;
                     entry.HasRowCount = true;
+                    scannedRows += entry.RowCount;
                 }
+                else
+                    rowsKnown = false;
                 if (copyHeaderStatistics && headerStatistics.HasNullCount &&
                     definition.Options.Repetition != ParquetRepetition.Repeated)
                 {
@@ -330,6 +333,10 @@ static class PageMetadataReader
             offset += pageSize;
         }
 
+        if (scannedRows > rowCount || rowsKnown && scannedRows != rowCount)
+            throw new CorruptParquetException($"Scanned data pages have {scannedRows} rows but the row group declares {rowCount}.");
+        if (scannedValues != chunk.ValueCount)
+            throw new CorruptParquetException($"Scanned data pages have {scannedValues} values but the chunk declares {chunk.ValueCount}.");
         count = MergeCount(count, dataPageCount, "column index and scanned pages");
     }
 
