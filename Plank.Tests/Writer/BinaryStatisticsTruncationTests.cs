@@ -33,6 +33,42 @@ internal sealed class BinaryStatisticsTruncationTests
     }
 
     [Test]
+    [Arguments(4095, "€", "", "b")]
+    [Arguments(4093, "€", "€", "₭")]
+    [Arguments(4093, "\uD7FF", "\uD7FF", "\uE000")]
+    [Arguments(4095, "\u007F", "\u007F", "b")]
+    [Arguments(4092, "\U0010FFFF", "\U0010FFFF", "b")]
+    public void StringBoundsUseCompleteUtf8Scalars(int padding, string scalar, string minTail, string maxTail)
+    {
+        var schema = new ParquetSchema([ColumnDefinition.RequiredLeaf("value", ParquetPhysicalType.ByteArray,
+            logicalType: new LogicalType.String())]);
+        var prefix = new string('a', padding);
+        var value = prefix + scalar + "tail";
+        using var stream = new MemoryStream();
+        using var writer = schema.CreateWriter(stream);
+        var column = writer.CreateSerializedColumn<string>(schema.LeafColumns[0]);
+        column.Serialize([value]);
+        writer.StartRowGroup().Write(column);
+        writer.CloseFile();
+
+        using var reader = schema.CreateReader(new MemoryStream(stream.ToArray()));
+        var metadata = reader.RowGroups[0].GetColumnMetadata(0);
+        if (metadata.Statistics.IsMinimumExact || metadata.Statistics.IsMaximumExact)
+            throw new InvalidOperationException("Shortened string statistics must be marked inexact.");
+        AssertStringBounds(metadata.Statistics);
+        using var pages = metadata.OpenPages();
+        AssertStringBounds(pages[0].Statistics);
+
+        void AssertStringBounds(Plank.Reading.Logical.ParquetStatistics statistics)
+        {
+            var utf8 = new System.Text.UTF8Encoding(false, true);
+            var expectedMax = (maxTail == "b" ? prefix[..^1] : prefix) + maxTail;
+            if (utf8.GetString(statistics.Minimum) != prefix + minTail || utf8.GetString(statistics.Maximum) != expectedMax)
+                throw new InvalidOperationException("Incorrect UTF-8 bounds.");
+        }
+    }
+
+    [Test]
     public void FixedLengthBoundsKeepTheirDeclaredWidth()
     {
         const int width = 5000;

@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using Plank.Schema;
 using Plank.Writing.Encoding;
 
@@ -320,8 +321,8 @@ internal readonly struct ColumnStatistics
     /// dropped (never below the maximum). A maximum with no byte to increment is kept whole.
     /// </summary>
     /// <param name="scratch">At least <see cref="MaxBinaryBoundLength"/> bytes, backing the returned maximum.</param>
-    internal void GetTruncatedBinaryBounds(Span<byte> scratch, out ReadOnlySpan<byte> min, out ReadOnlySpan<byte> max,
-        out bool minExact, out bool maxExact)
+    internal void GetTruncatedBinaryBounds(Span<byte> scratch, bool utf8, out ReadOnlySpan<byte> min,
+        out ReadOnlySpan<byte> max, out bool minExact, out bool maxExact)
     {
         min = GetMinValue();
         max = GetMaxValue();
@@ -329,12 +330,23 @@ internal readonly struct ColumnStatistics
         maxExact = true;
         if (min.Length > MaxBinaryBoundLength)
         {
-            min = min[..MaxBinaryBoundLength];
+            min = min[..(utf8 ? Utf8PrefixLength(min) : MaxBinaryBoundLength)];
             minExact = false;
         }
 
         if (max.Length <= MaxBinaryBoundLength)
             return;
+
+        if (utf8)
+        {
+            var length = WriteUtf8UpperBound(max, scratch[..MaxBinaryBoundLength]);
+            if (length > 0)
+            {
+                max = scratch[..length];
+                maxExact = false;
+            }
+            return;
+        }
 
         var last = MaxBinaryBoundLength - 1;
         while (last >= 0 && max[last] == byte.MaxValue)
@@ -346,6 +358,33 @@ internal readonly struct ColumnStatistics
         scratch[last]++;
         max = scratch[..(last + 1)];
         maxExact = false;
+    }
+
+    static int Utf8PrefixLength(ReadOnlySpan<byte> value)
+    {
+        var length = MaxBinaryBoundLength;
+        while (length > 0 && (value[length] & 0xC0) == 0x80)
+            length--;
+        return length;
+    }
+
+    // Increment the last complete scalar that fits, carrying past U+10FFFF or a wider successor.
+    // If no shorter upper bound exists, keep the exact maximum.
+    static int WriteUtf8UpperBound(ReadOnlySpan<byte> value, Span<byte> destination)
+    {
+        var prefix = value[..Utf8PrefixLength(value)];
+        while (Rune.DecodeLastFromUtf8(prefix, out var rune, out var consumed) == System.Buffers.OperationStatus.Done)
+        {
+            prefix = prefix[..^consumed];
+            if (rune.Value == 0x10FFFF)
+                continue;
+            var next = new Rune(rune.Value == 0xD7FF ? 0xE000 : rune.Value + 1);
+            if (!next.TryEncodeToUtf8(destination[prefix.Length..], out var written))
+                continue;
+            prefix.CopyTo(destination);
+            return prefix.Length + written;
+        }
+        return 0;
     }
 
     internal static ColumnStatistics CreateByte(ReadOnlySpan<byte> values, long nullCount)
