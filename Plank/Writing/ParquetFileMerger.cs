@@ -51,7 +51,7 @@ public sealed class ParquetFileMerger
                 // Validate the first input before truncating a possibly populated destination.
                 _reader.Reset(firstSource ?? throw new ArgumentNullException(nameof(firstSource)));
                 MutationSchemaValidator.Validate(schema, _reader.PhysicalReader.Metadata);
-                _ = ParquetWriter.ValidateImport(_reader.PhysicalReader.Metadata, schema.LeafColumns.Length);
+                _ = ParquetWriter.ValidateImport(_reader.PhysicalReader, schema.LeafColumns.Length);
                 _writer = new ParquetWriter(destination, schema, options.WriterOptions, truncate: true);
             }
             else
@@ -89,7 +89,8 @@ public sealed class ParquetFileMerger
             throw new InvalidOperationException("The merged file is already closed.");
 
         var (rowGroupCount, rowCount) = _writer.ImportFile(source, _reader,
-            preserveMetadata: SourceFileCount == 0 && _preserveFirstFileMetadata);
+            preserveMetadata: SourceFileCount == 0 && _preserveFirstFileMetadata,
+            rangesAlreadyValidated: SourceFileCount == 0);
         SourceFileCount = checked(SourceFileCount + 1);
         RowGroupCount = checked(RowGroupCount + rowGroupCount);
         RowCount = checked(RowCount + rowCount);

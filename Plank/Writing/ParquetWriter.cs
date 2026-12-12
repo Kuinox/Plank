@@ -271,7 +271,7 @@ public sealed class ParquetWriter : IDisposable
     }
 
     internal (int RowGroupCount, long RowCount) ImportFile(IParquetReadSource source, ParquetReader reader,
-        bool preserveMetadata)
+        bool preserveMetadata, bool rangesAlreadyValidated)
     {
         ThrowIfFileClosed();
         ArgumentNullException.ThrowIfNull(source);
@@ -286,7 +286,7 @@ public sealed class ParquetWriter : IDisposable
         if (metadata.RowGroupCount > int.MaxValue - _rowGroupCount)
             throw new InvalidOperationException($"Cannot write more than {int.MaxValue} row groups to one file.");
 
-        var importedRowCount = ValidateImport(metadata, ColumnCount);
+        var importedRowCount = ValidateImport(reader.PhysicalReader, ColumnCount, rangesAlreadyValidated);
         _ = checked(_totalRowCount + importedRowCount);
         var importedCreatedBy = preserveMetadata ? _options.CreatedBy ?? DecodeCreatedBy(metadata) : _createdBy;
         var importedKeyValueMetadata = preserveMetadata
@@ -536,7 +536,7 @@ public sealed class ParquetWriter : IDisposable
         reader.Reset(source);
         var metadata = reader.PhysicalReader.Metadata;
         MutationSchemaValidator.Validate(_schema, metadata);
-        _ = ValidateImport(metadata, ColumnCount);
+        _ = ValidateImport(reader.PhysicalReader, ColumnCount);
         _retainedInt96TimestampOrders = ReadInt96TimestampOrders(metadata.FooterBytes);
 
         var appendLatest = appendOptions.AppendToLatestRowGroup && metadata.RowGroupCount > 0 &&
@@ -716,8 +716,10 @@ public sealed class ParquetWriter : IDisposable
     static ParquetKeyValueMetadata[] SnapshotMetadata(IReadOnlyList<ParquetKeyValueMetadata> metadata)
         => metadata.Count == 0 ? [] : metadata.ToArray();
 
-    internal static long ValidateImport(Reading.Physical.ParquetFileMetadata metadata, int columnCount)
+    internal static long ValidateImport(Reading.Physical.ParquetFileReader reader, int columnCount,
+        bool rangesAlreadyValidated = false)
     {
+        var metadata = reader.Metadata;
         long rowCount = 0;
         for (var rowGroupOrdinal = 0; rowGroupOrdinal < metadata.RowGroupCount; rowGroupOrdinal++)
         {
@@ -730,7 +732,22 @@ public sealed class ParquetWriter : IDisposable
                     $"Row group {rowGroupOrdinal} has {rowGroup.ColumnCount} columns; expected {columnCount}.");
             rowCount = checked(rowCount + checked((long)rowGroup.RowCount));
             for (var columnOrdinal = 0; columnOrdinal < rowGroup.ColumnCount; columnOrdinal++)
-                ValidateImportChunk(metadata.ColumnChunk(rowGroupOrdinal, columnOrdinal), metadata.FooterOffset);
+            {
+                var chunk = metadata.ColumnChunk(rowGroupOrdinal, columnOrdinal);
+                ValidateImportChunk(chunk, metadata.FooterOffset);
+                // The first copy-merge source was scanned before truncating the destination.
+                if (rangesAlreadyValidated)
+                    continue;
+                Reading.Logical.Internal.PageMetadataReader.ValidateImportPages(reader, chunk, rowGroup.RowCount);
+                if (chunk.HasBloomFilter)
+                {
+                    var length = Reading.Physical.Internal.BloomFilterReader.ReadSerializedLength(reader, chunk);
+                    ValidateImportRange(chunk.BloomFilterOffset, length, metadata.FooterOffset, "Bloom filter");
+                    if (chunk.BloomFilterOffset < chunk.ChunkOffset + chunk.TotalCompressedSize &&
+                        chunk.ChunkOffset < chunk.BloomFilterOffset + length)
+                        throw new CorruptParquetException("Bloom filter overlaps its column chunk.");
+                }
+            }
         }
 
         return rowCount;
@@ -742,9 +759,8 @@ public sealed class ParquetWriter : IDisposable
         var chunkEnd = checked(chunk.ChunkOffset + chunk.TotalCompressedSize);
         if (chunk.DataPageOffset < chunk.ChunkOffset || chunk.DataPageOffset >= chunkEnd)
             throw new CorruptParquetException("Column data page offset is outside its column chunk.");
-        if (chunk.DictionaryPageOffset != 0 &&
-            (chunk.DictionaryPageOffset < chunk.ChunkOffset || chunk.DictionaryPageOffset >= chunkEnd))
-            throw new CorruptParquetException("Column dictionary page offset is outside its column chunk.");
+        if (chunk.DictionaryPageOffset != 0 && chunk.DictionaryPageOffset != chunk.ChunkOffset)
+            throw new CorruptParquetException("Dictionary page must be first in its column chunk.");
         if (chunk.ColumnIndexLength != 0)
             ValidateImportRange(chunk.ColumnIndexOffset, chunk.ColumnIndexLength, footerOffset, "column index");
         if (chunk.BloomFilterLength != 0)
