@@ -34,6 +34,21 @@ internal sealed class MergeSafetyTests
     }
 
     [Test]
+    [Arguments(0)]
+    [Arguments(1)]
+    public async Task InitialChunkReadFailureLeavesReadableEmptyFile(int column)
+    {
+        var original = Convert.FromBase64String(ModernFile);
+        using var reader = new ParquetFileReader();
+        reader.Reset(new MemoryReadSource(original));
+        using var source = new FailingReadSource(original, failingOffset: reader.Metadata.ColumnChunk(0, column).ChunkOffset);
+        using var destination = new MemorySource([]);
+
+        Assert.Throws<IOException>(() => Schema.CreateMerger(source, destination));
+        await Assert.That(ReadRowGroupRowCounts(destination.ToArray())).IsEmpty();
+    }
+
+    [Test]
     public async Task InPlaceMergeClosesAfterRolledBackImport()
     {
         var original = Convert.FromBase64String(ModernFile);
@@ -61,7 +76,7 @@ internal sealed class MergeSafetyTests
         return counts;
     }
 
-    sealed class FailingReadSource(byte[] bytes, int failingRead) : IParquetReadSource
+    sealed class FailingReadSource(byte[] bytes, int failingRead = -1, ulong? failingOffset = null) : IParquetReadSource
     {
         int _reads;
 
@@ -69,7 +84,7 @@ internal sealed class MergeSafetyTests
 
         public void ReadExactly(ulong offset, Span<byte> destination)
         {
-            if (++_reads == failingRead)
+            if (++_reads == failingRead || offset == failingOffset)
                 throw new IOException("Injected read failure.");
             bytes.AsSpan(checked((int)offset), destination.Length).CopyTo(destination);
         }
