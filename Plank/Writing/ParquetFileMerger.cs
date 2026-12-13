@@ -9,6 +9,7 @@ public sealed class ParquetFileMerger
     readonly ParquetWriter _writer;
     readonly ParquetReader _reader;
     readonly bool _preserveFirstFileMetadata;
+    readonly bool _firstSourceValidated;
     bool _closed;
 
     internal ParquetFileMerger(IParquetReadSource source, IParquetWriteSource destination, ParquetSchema schema,
@@ -48,10 +49,15 @@ public sealed class ParquetFileMerger
         {
             if (existingSource is null)
             {
-                // Validate the first input before truncating a possibly populated destination.
-                _reader.Reset(firstSource ?? throw new ArgumentNullException(nameof(firstSource)));
-                MutationSchemaValidator.Validate(schema, _reader.PhysicalReader.Metadata);
-                _ = ParquetWriter.ValidateImport(_reader.PhysicalReader.Metadata, schema.LeafColumns.Length);
+                // Only defer validation to AppendFile when there's nothing to truncate.
+                // Then AbortConstruction can close a valid empty file if validation fails.
+                if (destination is not IParquetReadSource { Length: 0 })
+                {
+                    _reader.Reset(firstSource ?? throw new ArgumentNullException(nameof(firstSource)));
+                    MutationSchemaValidator.Validate(schema, _reader.PhysicalReader.Metadata);
+                    _ = ParquetWriter.ValidateImport(_reader.PhysicalReader, schema.LeafColumns.Length);
+                    _firstSourceValidated = true;
+                }
                 _writer = new ParquetWriter(destination, schema, options.WriterOptions, truncate: true);
             }
             else
@@ -89,7 +95,8 @@ public sealed class ParquetFileMerger
             throw new InvalidOperationException("The merged file is already closed.");
 
         var (rowGroupCount, rowCount) = _writer.ImportFile(source, _reader,
-            preserveMetadata: SourceFileCount == 0 && _preserveFirstFileMetadata);
+            preserveMetadata: SourceFileCount == 0 && _preserveFirstFileMetadata,
+            rangesAlreadyValidated: SourceFileCount == 0 && _firstSourceValidated);
         SourceFileCount = checked(SourceFileCount + 1);
         RowGroupCount = checked(RowGroupCount + rowGroupCount);
         RowCount = checked(RowCount + rowCount);

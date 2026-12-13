@@ -278,6 +278,74 @@ static class PageMetadataReader
             throw new CorruptParquetException("Offset index contains trailing bytes.");
     }
 
+    // A copy must account for the entire declared chunk even when an offset index is present.
+    // Probe headers only; importing a file does not require decoding its page payloads.
+    internal static void ValidateImportPages(ParquetFileReader reader, ParquetColumnChunkInfo chunk, ulong rowCount)
+    {
+        ParquetBuffer entries = default;
+        ParquetBuffer probe = default;
+        try
+        {
+            var capacity = 0;
+            var count = -1;
+            if (chunk.ColumnIndexLength != 0)
+            {
+                using var index = ReadSection(reader, chunk.ColumnIndexOffset, chunk.ColumnIndexLength, "column index");
+                var order = ParquetBoundaryOrder.Unknown;
+                ParseColumnIndex(index.Span[..checked((int)chunk.ColumnIndexLength)], reader.BufferPool,
+                    ref entries, ref capacity, ref count, ref order);
+            }
+            if (chunk.OffsetIndexLength != 0)
+            {
+                using var index = ReadSection(reader, chunk.OffsetIndexOffset, chunk.OffsetIndexLength, "offset index");
+                ParseOffsetIndex(index.Span[..checked((int)chunk.OffsetIndexLength)], reader.BufferPool,
+                    ref entries, ref capacity, ref count);
+                ValidateLocations(reader, chunk, Entries(entries, count), rowCount,
+                    reader.Metadata.ColumnSchema(chunk.ColumnOrdinal).IsRepeated);
+            }
+
+            var end = checked(chunk.ChunkOffset + chunk.TotalCompressedSize);
+            var pages = 0;
+            ulong values = 0;
+            for (var offset = chunk.ChunkOffset; offset < end;)
+            {
+                var header = PageHeaderProbe.Read(reader, offset, (int)Math.Min(end - offset, int.MaxValue),
+                    (uint)Math.Min(chunk.TotalUncompressedSize, uint.MaxValue), 256, allowBorrow: true, ref probe);
+                var length = (ulong)header.HeaderLength + header.CompressedPageSize;
+                if (length > end - offset)
+                    throw new CorruptParquetException("Page exceeds the column chunk being imported.");
+                if (offset == chunk.DictionaryPageOffset && header.Type != PageHeaderType.DictionaryPage)
+                    throw new CorruptParquetException("Dictionary page offset does not point to a dictionary page.");
+                if (header.Type is PageHeaderType.DataPage or PageHeaderType.DataPageV2)
+                {
+                    // Some writers report the dictionary start as data_page_offset.
+                    if (pages == 0 && offset != chunk.DataPageOffset && chunk.DataPageOffset != chunk.ChunkOffset)
+                        throw new CorruptParquetException("Data page offset does not match the first data page.");
+                    if (chunk.OffsetIndexLength != 0)
+                    {
+                        if (pages >= count)
+                            throw new CorruptParquetException("Offset index omits a data page.");
+                        ref var entry = ref Entries(entries, count)[pages];
+                        if (entry.Offset != offset || entry.CompressedSize != length)
+                            throw new CorruptParquetException("Offset index does not match the data page range.");
+                    }
+                    if (header.ValueCount > chunk.ValueCount - values)
+                        throw new CorruptParquetException("Data pages exceed the column chunk value count.");
+                    values += header.ValueCount;
+                    pages++;
+                }
+                offset += length;
+            }
+            if (values != chunk.ValueCount || count >= 0 && pages != count)
+                throw new CorruptParquetException("Column chunk page or value count disagrees with its metadata.");
+        }
+        finally
+        {
+            probe.Dispose();
+            entries.Dispose();
+        }
+    }
+
     static void ScanPageLocations(ParquetFileReader reader, ParquetColumnChunkInfo chunk, LeafColumn definition,
         IParquetBufferPool pool, ref ParquetBuffer entries, ref int capacity, ref int count,
         bool copyHeaderStatistics, ref StatisticsBufferBuilder statisticsBuilder)
