@@ -132,6 +132,9 @@ readonly struct ColumnBufferEnumerable<T>
 
             while (_cursor.MoveNext())
             {
+                if (_cursor.CurrentHeader.Type == PageHeaderType.IndexPage)
+                    continue;
+
                 var borrowedBinaryPayload = typeof(T) == typeof(BinaryValueDescriptor) &&
                     _borrowBinaryValues
                         ? _cursor.CurrentBorrowedPayloadUnchecked

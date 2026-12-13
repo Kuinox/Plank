@@ -88,6 +88,9 @@ readonly struct NestedColumnBufferEnumerable<T>
 
             while (_cursor.MoveNext())
             {
+                if (_cursor.CurrentHeader.Type == PageHeaderType.IndexPage)
+                    continue;
+
                 if (ColumnChunkReader.TryDecodeDictionaryPageIntoNative<T>(_cursor.CurrentHeader,
                         _cursor.CurrentPayload, _definition.Column, ref _buffers, _bufferPool))
                     continue;
