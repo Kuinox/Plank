@@ -286,7 +286,7 @@ static class PageMetadataReader
             chunk.TotalCompressedSize > reader.Source.Length - chunk.ChunkOffset)
             throw new CorruptParquetException("Column chunk exceeds the source length.");
 
-        // The chunk may exceed Int32.MaxValue bytes; each page cannot (the format stores page sizes as i32).
+        // Only the payload size is i32; adding the header can take a page past Int32.MaxValue.
         var chunkLength = checked((long)chunk.TotalCompressedSize);
         var offset = 0L;
         var dataPageCount = 0;
@@ -295,9 +295,9 @@ static class PageMetadataReader
             var header = ReadPageHeader(reader, chunk.ChunkOffset + (ulong)offset, (int)Math.Min(chunkLength - offset, int.MaxValue),
                 chunk.TotalUncompressedSize, copyHeaderStatistics, ref statisticsBuilder,
                 out var headerStatistics);
-            if (header.CompressedPageSize > (uint)(chunkLength - offset - header.HeaderLength))
+            var pageSize = (long)header.HeaderLength + header.CompressedPageSize;
+            if (pageSize > chunkLength - offset)
                 throw new CorruptParquetException("Page size exceeds the remaining column chunk.");
-            var pageSize = header.HeaderLength + (int)header.CompressedPageSize;
 
             if (header.Type is PageHeaderType.DataPage or PageHeaderType.DataPageV2)
             {
