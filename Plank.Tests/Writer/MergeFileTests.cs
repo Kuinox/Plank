@@ -383,6 +383,8 @@ internal sealed class MergeFileTests
             section[position + pattern.Length - size.Length] -= 2;
         }
 
+        using var empty = new MemoryParquetSource([]);
+        Assert.Throws<CorruptParquetException>(() => schema.CreateMerger(new MemoryReadSource(bytes), empty));
         using var destination = new MemoryParquetSource([1, 2, 3]);
         Assert.Throws<CorruptParquetException>(() => schema.CreateMerger(new MemoryReadSource(bytes), destination));
         if (!destination.ToArray().AsSpan().SequenceEqual(new byte[] { 1, 2, 3 }))
