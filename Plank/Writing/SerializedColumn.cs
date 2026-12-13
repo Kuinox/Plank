@@ -1809,19 +1809,17 @@ public sealed class SerializedColumn<T> : ISerializedColumn
         page.Header.Reset();
         if (!ColumnStatistics.HasDefinedOrder(_column))
             page.Statistics = ColumnStatistics.NullCountOnly(page.NullCount);
-        var writeLegacyBinaryStatistics = ParquetMetadataThriftWriter.HasSignedBinaryStatisticsOrder(_column);
         if (_owner.DataPageVersion == ParquetDataPageVersion.V1)
         {
             ParquetMetadataThriftWriter.WriteDataPageHeaderV1(ref page.Header, page.ValueCount, page.Encoding,
-                uncompressedContentSize, page.Content.WrittenLength, page.Statistics, GetPageCrc(ref page),
-                writeLegacyBinaryStatistics);
+                uncompressedContentSize, page.Content.WrittenLength, page.Statistics, GetPageCrc(ref page), _column);
             return;
         }
 
         ParquetMetadataThriftWriter.WriteDataPageHeaderV2(ref page.Header, page.RowCount, page.ValueCount,
             page.NullCount, page.RepetitionLevelsByteLength, page.DefinitionLevelsByteLength, page.Encoding,
             uncompressedContentSize, page.Content.WrittenLength, compressed, page.Statistics, GetPageCrc(ref page),
-            writeLegacyBinaryStatistics);
+            _column);
     }
 
     bool PrepareDataPageV1(ref Page page, ResolvedCompression compression, int uncompressedContentSize)
