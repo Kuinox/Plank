@@ -48,6 +48,22 @@ internal sealed class NestedDictionaryPageValidationTests
         AssertBothPathsReject(file);
     }
 
+    [Test]
+    [Arguments(ParquetDataPageVersion.V1)]
+    [Arguments(ParquetDataPageVersion.V2)]
+    public void EmptyDictionaryLiteralRunIsRejected(ParquetDataPageVersion version)
+    {
+        var file = Write(version, (ref Page page, byte[] content) =>
+        {
+            // Insert a bit-packed run with zero groups after the bit width.
+            byte[] rewritten = [content[0], 0x01, .. content.AsSpan(1)];
+            WriteHeader(ref page, version, rewritten.Length, 0, 0);
+            return rewritten;
+        });
+
+        AssertBothPathsReject(file);
+    }
+
     static void AssertBothPathsReject(byte[] file)
     {
         using var reader = new ParquetReader();

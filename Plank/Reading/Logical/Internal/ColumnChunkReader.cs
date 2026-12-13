@@ -3726,6 +3726,8 @@ static partial class ColumnChunkReader
                 continue;
             }
 
+            if (header == 1)
+                throw new CorruptParquetException("Dictionary literal run group count must be positive.");
             var literalCount = (header >> 1) * 8U;
             var literalByteCount = ((literalCount * bitWidth) + 7) >> 3;
             if (literalByteCount > (uint)payload.Length)
