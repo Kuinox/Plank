@@ -614,7 +614,15 @@ static partial class ColumnChunkReader
             borrowedPayload.IsEmpty)
             return false;
 
-        return column.PhysicalType switch
+        return HasPlainLayout<T>(column);
+    }
+
+    internal static int DirectPlainWidth<T>(Column column)
+        => BitConverter.IsLittleEndian && column.Options.Repetition == ParquetRepetition.Required &&
+            column.Converter is null && HasPlainLayout<T>(column) ? Unsafe.SizeOf<T>() : 0;
+
+    static bool HasPlainLayout<T>(Column column)
+        => column.PhysicalType switch
         {
             ParquetPhysicalType.Int32 => typeof(T) == typeof(int),
             ParquetPhysicalType.Int64 => typeof(T) == typeof(long),
@@ -622,7 +630,6 @@ static partial class ColumnChunkReader
             ParquetPhysicalType.Double => typeof(T) == typeof(double),
             _ => false
         };
-    }
 
     static bool CanBatchFixedWidthProjection(Column column, Type physicalType, EncodingKind encoding)
     {

@@ -16,6 +16,8 @@ public struct ParquetPageCursor : IDisposable
     long _chunkLength;
     long _offset;
     int _payloadLength;
+    int _directPlainWidth;
+    internal int RemainingPlainBytes { get; private set; }
     int _nextCandidatePageOrdinal;
     int _pendingPageOrdinal;
     ulong _dataValueCount;
@@ -89,6 +91,18 @@ public struct ParquetPageCursor : IDisposable
 
     public ParquetPageCursor GetEnumerator()
         => this;
+
+    // Only the logical reader can opt in: public cursors always expose a complete page.
+    internal void EnableDirectPlainReads(int width) => _directPlainWidth = width;
+
+    internal void ReadPlainBatch(Span<byte> destination)
+    {
+        var owner = GetOwner();
+        if ((uint)destination.Length > (uint)RemainingPlainBytes)
+            throw new ArgumentOutOfRangeException(nameof(destination));
+        owner.Source.ReadExactly(_chunk.ChunkOffset + (ulong)(_offset - RemainingPlainBytes), destination);
+        RemainingPlainBytes -= destination.Length;
+    }
 
     public bool MoveNext()
     {
@@ -231,6 +245,20 @@ public struct ParquetPageCursor : IDisposable
             {
                 _borrowedPayload = borrowedPayload;
                 payload = borrowedPayload.Span;
+            }
+            else if (_directPlainWidth != 0 && compressedLength > 0 &&
+                header.Type is PageHeaderType.DataPage or PageHeaderType.DataPageV2 &&
+                header.Encoding == EncodingKind.Plain &&
+                (header.Type != PageHeaderType.DataPageV2 || (header.NullCount == 0 &&
+                    header.RepetitionLevelsByteLength == 0 && header.DefinitionLevelsByteLength == 0)) &&
+                (long)header.ValueCount * _directPlainWidth == compressedLength &&
+                !(owner.VerifyPageCrc && header.Crc.HasValue))
+            {
+                // No transform or checksum needs the full page. Keep only the unread suffix;
+                // the logical reader supplies its own output buffer for each ReadExactly.
+                RemainingPlainBytes = compressedLength;
+                CommitPage(header, 0, nextOffset, dataValueCount);
+                return true;
             }
             else
             {
