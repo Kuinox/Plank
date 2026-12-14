@@ -46,6 +46,10 @@ public struct ParquetPageCursor : IDisposable
             throw new CorruptParquetException(
                 $"Column chunk at offset {_chunk.ChunkOffset} with size {_chunk.TotalCompressedSize} exceeds source length ({owner.Source.Length}).");
 
+        if (_chunk.ValueCount != 0 && _chunk.DataPageOffset != 0 &&
+            _chunk.DataPageOffset - _chunk.ChunkOffset >= _chunk.TotalCompressedSize)
+            throw new CorruptParquetException("Data page offset is outside the column chunk.");
+
         _chunkLength = checked((long)_chunk.TotalCompressedSize);
     }
 
@@ -198,6 +202,10 @@ public struct ParquetPageCursor : IDisposable
         var maxUncompressedPageSize = (uint)Math.Min(_chunk.TotalUncompressedSize, uint.MaxValue);
         var header = PageHeaderProbe.Read(owner, pageFileOffset, maxHeaderLength, maxUncompressedPageSize,
             PageHeaderProbe.CursorInitialLength, allowBorrow: true, ref _payloadBuffer);
+        if (pageOffset == 0 && _chunk.DictionaryPageOffset != 0 && pageFileOffset == _chunk.DictionaryPageOffset &&
+            header.Type != PageHeaderType.DictionaryPage)
+            throw new CorruptParquetException(
+                $"Dictionary page offset {pageFileOffset} points to a page of type '{header.Type}'.");
         ValidateV2Levels(header, owner.Metadata.ColumnSchema(_chunk.ColumnOrdinal));
         if (requireDataPage && header.Type is not (PageHeaderType.DataPage or PageHeaderType.DataPageV2))
             throw new CorruptParquetException(
