@@ -79,14 +79,16 @@ static class DeltaByteArrayEncoding
         BufferWriterFactory bufferWriters, ref BufferWriter writer)
     {
         var byteLength = checked(values.Length * sizeof(int));
-        var rentedPrefixLengthsBytes = bufferWriters.RentScratch(checked((uint)Math.Max(byteLength, sizeof(int))));
-        var rentedSuffixLengthsBytes = bufferWriters.RentScratch(checked((uint)Math.Max(byteLength, sizeof(int))));
-        var prefixLengths = MemoryMarshal.Cast<byte, int>(rentedPrefixLengthsBytes.Span[..byteLength]);
-        var suffixLengths = MemoryMarshal.Cast<byte, int>(rentedSuffixLengthsBytes.Span[..byteLength]);
-        var totalSuffixBytes = 0;
-
+        ParquetBuffer rentedPrefixLengthsBytes = default;
+        ParquetBuffer rentedSuffixLengthsBytes = default;
         try
         {
+            var size = checked((uint)Math.Max(byteLength, sizeof(int)));
+            rentedPrefixLengthsBytes = bufferWriters.RentScratch(size);
+            rentedSuffixLengthsBytes = bufferWriters.RentScratch(size);
+            var prefixLengths = MemoryMarshal.Cast<byte, int>(rentedPrefixLengthsBytes.Span[..byteLength]);
+            var suffixLengths = MemoryMarshal.Cast<byte, int>(rentedSuffixLengthsBytes.Span[..byteLength]);
+            var totalSuffixBytes = 0;
             ReadOnlySpan<byte> previous = [];
             for (var i = 0; i < values.Length; i++)
             {
@@ -208,14 +210,16 @@ static class DeltaByteArrayEncoding
         // ("Unexpected end of stream: InitHeader EOF").
 
         var byteLength = checked(presentCount * sizeof(int));
-        var rentedPrefixLengthsBytes = bufferWriters.RentScratch(checked((uint)Math.Max(byteLength, sizeof(int))));
-        var rentedSuffixLengthsBytes = bufferWriters.RentScratch(checked((uint)Math.Max(byteLength, sizeof(int))));
-        var prefixLengths = MemoryMarshal.Cast<byte, int>(rentedPrefixLengthsBytes.Span[..byteLength]);
-        var suffixLengths = MemoryMarshal.Cast<byte, int>(rentedSuffixLengthsBytes.Span[..byteLength]);
-        var totalSuffixBytes = 0;
-
+        ParquetBuffer rentedPrefixLengthsBytes = default;
+        ParquetBuffer rentedSuffixLengthsBytes = default;
         try
         {
+            var size = checked((uint)Math.Max(byteLength, sizeof(int)));
+            rentedPrefixLengthsBytes = bufferWriters.RentScratch(size);
+            rentedSuffixLengthsBytes = bufferWriters.RentScratch(size);
+            var prefixLengths = MemoryMarshal.Cast<byte, int>(rentedPrefixLengthsBytes.Span[..byteLength]);
+            var suffixLengths = MemoryMarshal.Cast<byte, int>(rentedSuffixLengthsBytes.Span[..byteLength]);
+            var totalSuffixBytes = 0;
             ReadOnlySpan<byte> previous = [];
             var denseIndex = 0;
             for (var i = 0; i < values.Length; i++)
@@ -279,14 +283,16 @@ static class DeltaByteArrayEncoding
         // ("Unexpected end of stream: InitHeader EOF").
 
         var byteLength = checked(presentCount * sizeof(int));
-        var rentedPrefixLengthsBytes = bufferWriters.RentScratch(checked((uint)Math.Max(byteLength, sizeof(int))));
-        var rentedSuffixLengthsBytes = bufferWriters.RentScratch(checked((uint)Math.Max(byteLength, sizeof(int))));
-        var prefixLengths = MemoryMarshal.Cast<byte, int>(rentedPrefixLengthsBytes.Span[..byteLength]);
-        var suffixLengths = MemoryMarshal.Cast<byte, int>(rentedSuffixLengthsBytes.Span[..byteLength]);
-        var totalSuffixBytes = 0;
-
+        ParquetBuffer rentedPrefixLengthsBytes = default;
+        ParquetBuffer rentedSuffixLengthsBytes = default;
         try
         {
+            var size = checked((uint)Math.Max(byteLength, sizeof(int)));
+            rentedPrefixLengthsBytes = bufferWriters.RentScratch(size);
+            rentedSuffixLengthsBytes = bufferWriters.RentScratch(size);
+            var prefixLengths = MemoryMarshal.Cast<byte, int>(rentedPrefixLengthsBytes.Span[..byteLength]);
+            var suffixLengths = MemoryMarshal.Cast<byte, int>(rentedSuffixLengthsBytes.Span[..byteLength]);
+            var totalSuffixBytes = 0;
             ReadOnlySpan<byte> previous = [];
             var denseIndex = 0;
             for (var i = 0; i < rows.Length; i++)
