@@ -1,11 +1,40 @@
 using Plank.Reading;
 using Plank.Reading.Logical;
 using Plank.Reading.Logical.Internal;
+using Plank.Reading.Physical;
 
 namespace Plank.Tests.Reading;
 
-internal sealed class DirectPlainReadTests
+internal sealed class PageBlockTests
 {
+    [Test]
+    public void WholePageApiReportsUnsupportedInsteadOfLeakingPoolLimit()
+    {
+        using var source = new LargePageSource();
+        using var reader = new ParquetFileReader();
+        reader.Reset(source);
+        using var cursor = reader.OpenPages(0, 0);
+        Assert.Throws<NotSupportedException>(() => { cursor.MoveNext(); });
+    }
+
+    [Test]
+    public async Task PhysicalCursorReadsBlocksAndCanSkipTheRestOfThePage()
+    {
+        using var source = new LargePageSource();
+        using var reader = new ParquetFileReader();
+        reader.Reset(source);
+        using var cursor = reader.OpenPages(0, 0);
+        const int size = ColumnChunkReader.DecodeBatchSizeBytes;
+        for (var i = 0; i < 2; i++)
+        {
+            await Assert.That(cursor.MoveNextBlock()).IsTrue();
+            await Assert.That(cursor.CurrentBlockOffset).IsEqualTo(i * size);
+            await Assert.That(cursor.Current.Payload.Length).IsEqualTo(size);
+            await Assert.That(source.LastOffset).IsEqualTo(33UL + (ulong)(i * size));
+        }
+        await Assert.That(cursor.MoveNext()).IsFalse();
+    }
+
     [Test]
     public async Task ReadsOnlyRequestedBatchesFromPageLargerThanPoolLimit()
     {

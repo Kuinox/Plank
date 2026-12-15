@@ -1,1 +1,3 @@
 #nullable enable
+Plank.Reading.Physical.ParquetPageCursor.CurrentBlockOffset.get -> int
+Plank.Reading.Physical.ParquetPageCursor.MoveNextBlock() -> bool

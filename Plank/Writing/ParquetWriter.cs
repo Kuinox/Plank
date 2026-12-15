@@ -113,14 +113,14 @@ public sealed class ParquetWriter : IDisposable
         if (ColumnProjectionInfosByOrdinal.Length != ColumnsByOrdinal.Length)
             throw new InvalidOperationException("Leaf projection metadata did not match projected column count.");
         ColumnCount = ColumnsByOrdinal.Length;
+        ColumnCompressionsByOrdinal = ResolveColumnCompressions(ColumnsByOrdinal, _options);
         _pageStrategyContextsByOrdinal = CreateColumnPageStrategyContexts(ColumnsByOrdinal,
-            _options.TargetDataPageSizeBytes);
+            _options.TargetDataPageSizeBytes, ColumnCompressionsByOrdinal);
         BufferWriters = new BufferWriterFactory(_options.BufferPool, _options.BufferChunkSizeBytes,
             _options.InitialPageBufferBytes, _options.InitialColumnBufferBytes, _options.BufferChunkSizeBytes,
             _options.TargetDataPageSizeBytes);
         FileVersion = _options.FileVersion;
         DataPageVersion = _options.DataPageVersion;
-        ColumnCompressionsByOrdinal = ResolveColumnCompressions(ColumnsByOrdinal, _options);
         WritePageIndexes = _options.WritePageIndexes;
         _sortingColumns = ValidateSortingColumns(_options.SortingColumns, ColumnCount);
         WritePageCrc = _options.WritePageCrc;
@@ -434,7 +434,8 @@ public sealed class ParquetWriter : IDisposable
     internal PageStrategyContext GetPageStrategyContext(uint columnOrdinal)
         => _pageStrategyContextsByOrdinal[columnOrdinal];
 
-    static PageStrategyContext[] CreateColumnPageStrategyContexts(Column[] columns, uint targetDataPageSizeBytes)
+    static PageStrategyContext[] CreateColumnPageStrategyContexts(Column[] columns, uint targetDataPageSizeBytes,
+        ResolvedCompression[] compressions)
     {
         if (columns.Length == 0)
             return [];
@@ -442,7 +443,7 @@ public sealed class ParquetWriter : IDisposable
         var result = new PageStrategyContext[columns.Length];
         for (var i = 0; i < result.Length; i++)
             result[i] = new PageStrategyContext(columns[i].PageStrategy
-                ?? new DefaultStrategy(columns[i], targetDataPageSizeBytes));
+                ?? new DefaultStrategy(columns[i], targetDataPageSizeBytes), compressions[i].Kind);
         return result;
     }
 

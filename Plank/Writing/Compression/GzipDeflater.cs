@@ -4,7 +4,7 @@ namespace Plank.Writing.Compression;
 
 unsafe static class GzipDeflater
 {
-    internal static void Compress(int compressionLevel, ReadOnlySpan<byte> input, Span<byte> outputBuffer,
+    internal static void Compress(int compressionLevel, in BufferWriter source, Span<byte> outputBuffer,
         ref BufferWriter destination)
     {
         Span<byte> streamState = stackalloc byte[ZlibNative.StreamStateSize];
@@ -21,14 +21,18 @@ unsafe static class GzipDeflater
 
             try
             {
-                if (input.IsEmpty)
+                // Keep one zlib stream across all segments; only the last gets Z_FINISH.
+                var index = 0;
+                var remaining = source.WrittenLength;
+                while (source.TryReadSegment(ref index, out var block))
                 {
-                    DeflateInput(stream, null, 0, output, outputBuffer.Length, ref destination);
-                    return;
+                    remaining -= block.Length;
+                    fixed (byte* start = block)
+                        DeflateInput(stream, start, block.Length, output, outputBuffer.Length, remaining == 0,
+                            ref destination);
                 }
-
-                fixed (byte* inputStart = input)
-                    DeflateInput(stream, inputStart, input.Length, output, outputBuffer.Length, ref destination);
+                if (source.WrittenLength == 0)
+                    DeflateInput(stream, null, 0, output, outputBuffer.Length, true, ref destination);
             }
             finally
             {
@@ -38,7 +42,7 @@ unsafe static class GzipDeflater
     }
 
     static void DeflateInput(void* stream, byte* input, int inputLength, byte* output, int outputLength,
-        ref BufferWriter destination)
+        bool finish, ref BufferWriter destination)
     {
         ZlibNative.SetInput(stream, input, inputLength);
 
@@ -46,7 +50,7 @@ unsafe static class GzipDeflater
         {
             ZlibNative.SetOutput(stream, output, outputLength);
 
-            var resultCode = ZlibNative.Deflate(stream, ZlibNative.FlushFinish);
+            var resultCode = ZlibNative.Deflate(stream, finish ? ZlibNative.FlushFinish : 0);
             var written = outputLength - checked((int)ZlibNative.GetAvailableOutput(stream));
             if (written > 0)
                 destination.Write(new ReadOnlySpan<byte>(output, written));
@@ -55,6 +59,8 @@ unsafe static class GzipDeflater
                 return;
             if (resultCode != ZlibNative.ResultOk)
                 throw new InvalidOperationException($"zlib deflate failed with code {resultCode}.");
+            if (!finish && ZlibNative.GetAvailableInput(stream) == 0)
+                return;
         }
     }
 }

@@ -1849,10 +1849,16 @@ public sealed class SerializedColumn<T> : ISerializedColumn
         _compressionInput.Reset();
         _compressedContent.Reset();
 
-        var source = _compressionContext.GetContiguousSourceSpan(ref page.Content);
-        var levelBytesInt32 = checked((int)levelBytes);
-        _compressedContent.Write(source[..levelBytesInt32]);
-        _compressionInput.Write(source[levelBytesInt32..]);
+        // V2 levels stay uncompressed. The boundary can fall in the middle of any segment.
+        var remainingLevels = checked((int)levelBytes);
+        var index = 0;
+        while (page.Content.TryReadSegment(ref index, out var block))
+        {
+            var prefix = Math.Min(remainingLevels, block.Length);
+            _compressedContent.Write(block[..prefix]);
+            _compressionInput.Write(block[prefix..]);
+            remainingLevels -= prefix;
+        }
         Plank.Writing.Compression.Compression.Compress(compression.Kind, compression.Level,
             _compressionContext, ref _compressionInput, ref _compressedValues);
         _compressedContent.CopyFrom(ref _compressedValues);
