@@ -315,7 +315,7 @@ static class Encoding
         if (dataEncoding is EncodingKind.DeltaByteArray or EncodingKind.DeltaLengthByteArray)
         {
             if (column.PhysicalType != ParquetPhysicalType.ByteArray
-                || typeof(T) != typeof(byte[]) && typeof(T) != typeof(ReadOnlyMemory<byte>))
+                || typeof(T) != typeof(byte[]) && typeof(T) != typeof(ReadOnlyMemory<byte>) && typeof(T) != typeof(decimal))
                 return false;
 
             WriteVariableByteArrayDataPages(bufferWriters, column, values, dataEncoding, pages,

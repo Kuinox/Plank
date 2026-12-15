@@ -18,6 +18,9 @@ internal sealed class DecimalMappingTests
                 [ParquetColumn(Precision = 29, Scale = 8)]
                 public decimal Value { get; set; }
 
+                [ParquetColumn(Precision = 38, Scale = 18)]
+                public decimal Wide { get; set; }
+
                 [ParquetColumn(ParquetPhysicalType.Int64, Precision = 18, Scale = 4)]
                 public decimal? Small { get; set; }
             }
@@ -35,6 +38,8 @@ internal sealed class DecimalMappingTests
         await Assert.That(generated).Contains("LogicalType.Decimal(29, 8)");
         await Assert.That(generated).Contains("FixedLenByteArray");
         await Assert.That(generated).Contains(", 13)");
+        await Assert.That(generated).Contains("LogicalType.Decimal(38, 18)");
+        await Assert.That(generated).Contains(", 16)");
         await Assert.That(generated).Contains("LogicalType.Decimal(18, 4)");
     }
 
@@ -71,7 +76,7 @@ internal sealed class DecimalMappingTests
             [ParquetSchema]
             partial class WideDecimalSchema
             {
-                [ParquetColumn(Precision = 30, Scale = 29)]
+                [ParquetColumn(Precision = 39, Scale = 29)]
                 public decimal Value { get; set; }
             }
             """;

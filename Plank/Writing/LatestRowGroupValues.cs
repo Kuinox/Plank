@@ -1,4 +1,5 @@
 using Plank.Reading.Logical;
+using Plank.Reading.Logical.Internal;
 using Plank.Schema;
 using TextEncoding = System.Text.Encoding;
 
@@ -6,8 +7,6 @@ namespace Plank.Writing;
 
 sealed class LatestRowGroupValues
 {
-    static readonly DateOnly UnixEpochDate = new(1970, 1, 1);
-
     readonly Column[] _columns;
     readonly Array[] _values;
 
@@ -69,8 +68,27 @@ sealed class LatestRowGroupValues
     {
         var source = _values[columnOrdinal];
         var column = _columns[columnOrdinal];
-        if (source is T[] || RetainRawNanoseconds<T>(column))
+        if (source is T[])
             return source;
+        if (RetainRawNanoseconds<T>(column))
+        {
+            // Validate time of day without rounding the retained values to ticks.
+            if (column.LogicalType is LogicalType.Time)
+            {
+                if (source is long[] times)
+                {
+                    foreach (var time in times)
+                        ColumnChunkReader.DecodeTime(time, column.LogicalType);
+                }
+                else
+                {
+                    foreach (var time in (long?[])source)
+                        if (time.HasValue)
+                            ColumnChunkReader.DecodeTime(time.Value, column.LogicalType);
+                }
+            }
+            return source;
+        }
 
         if (source is byte[][] binary)
         {
@@ -164,15 +182,17 @@ sealed class LatestRowGroupValues
         if (target == typeof(decimal))
             return ParquetDecimalConverter.FromInt32(value, column);
         if (target == typeof(byte))
-            return checked((byte)value);
+            return (uint)value <= byte.MaxValue ? (byte)value :
+                throw new CorruptParquetException($"Value {value} is outside the UINT_8 range.");
         if (target == typeof(ushort))
-            return checked((ushort)value);
+            return (uint)value <= ushort.MaxValue ? (ushort)value :
+                throw new CorruptParquetException($"Value {value} is outside the UINT_16 range.");
         if (target == typeof(uint))
             return unchecked((uint)value);
         if (target == typeof(DateOnly))
-            return DateOnly.FromDayNumber(checked(UnixEpochDate.DayNumber + value));
+            return ColumnChunkReader.DecodeDate(value);
         if (target == typeof(TimeOnly))
-            return DecodeTime(value, column.LogicalType);
+            return ColumnChunkReader.DecodeTime(value, column.LogicalType);
         throw Unsupported<T>(column);
     }
 
@@ -184,7 +204,7 @@ sealed class LatestRowGroupValues
         if (target == typeof(ulong))
             return unchecked((ulong)value);
         if (target == typeof(TimeOnly))
-            return DecodeTime(value, column.LogicalType);
+            return ColumnChunkReader.DecodeTime(value, column.LogicalType);
         if (target == typeof(DateTimeOffset))
             return DecodeTimestamp(value, column.LogicalType);
         if (target == typeof(DateTime))
@@ -209,15 +229,6 @@ sealed class LatestRowGroupValues
         throw new NotSupportedException($"Cannot append binary values as '{typeof(T)}'.");
     }
 
-    static TimeOnly DecodeTime(long value, LogicalType? logicalType)
-        => logicalType switch
-        {
-            LogicalType.Time { Unit: TimeUnit.Millis } => new TimeOnly(checked(value * TimeSpan.TicksPerMillisecond)),
-            LogicalType.Time { Unit: TimeUnit.Micros } => new TimeOnly(checked(value * 10)),
-            LogicalType.Time { Unit: TimeUnit.Nanos } => new TimeOnly(value / 100),
-            _ => throw new NotSupportedException("TimeOnly append requires a time logical type.")
-        };
-
     static DateTimeOffset DecodeTimestamp(long value, LogicalType? logicalType)
     {
         if (logicalType is LogicalType.Timestamp { IsAdjustedToUtc: false })
@@ -227,13 +238,7 @@ sealed class LatestRowGroupValues
     }
 
     static DateTimeOffset DecodeTimestampValue(long value, LogicalType? logicalType)
-        => logicalType switch
-        {
-            LogicalType.Timestamp { Unit: TimeUnit.Millis } => DateTimeOffset.FromUnixTimeMilliseconds(value),
-            LogicalType.Timestamp { Unit: TimeUnit.Micros } => DateTimeOffset.UnixEpoch.AddTicks(checked(value * 10)),
-            LogicalType.Timestamp { Unit: TimeUnit.Nanos } => DateTimeOffset.UnixEpoch.AddTicks(value / 100),
-            _ => throw new NotSupportedException("Date/time append requires a timestamp logical type.")
-        };
+        => new(ColumnChunkReader.DecodeTimestampTicks(value, logicalType), TimeSpan.Zero);
 
     static NotSupportedException Unsupported<T>(Column column)
         => new($"Column '{column.Name}' cannot append retained values as '{typeof(T)}'.");

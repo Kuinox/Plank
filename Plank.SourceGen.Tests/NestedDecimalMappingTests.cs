@@ -38,7 +38,7 @@ internal sealed class NestedDecimalMappingTests
     [Arguments("", "PLANKGEN014")]
     [Arguments("Precision = 0", "PLANKGEN014")]
     [Arguments("Precision = -1", "PLANKGEN014")]
-    [Arguments("Precision = 30", "PLANKGEN014")]
+    [Arguments("Precision = 39", "PLANKGEN014")]
     [Arguments("Precision = 9, Scale = -1", "PLANKGEN014")]
     [Arguments("Precision = 9, Scale = 10", "PLANKGEN014")]
     [Arguments("Precision = 29, Scale = 29", "PLANKGEN014")]
