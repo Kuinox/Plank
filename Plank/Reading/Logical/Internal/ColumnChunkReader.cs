@@ -132,7 +132,8 @@ static partial class ColumnChunkReader
 
         var valueCount = (int)header.ValueCount;
         var destination = state.GetDictionary<TValue>(valueCount, bufferPool);
-        return TryDecodeValuesIntoNative(payload, column, header.ValueCount, header.Encoding, destination);
+        return TryDecodeValuesIntoNative(payload, column, header.ValueCount, header.Encoding, destination,
+            ref state, bufferPool);
     }
 
     internal static bool TryDecodeNestedPageIntoNative<T>(PageHeader header, ReadOnlySpan<byte> payload,
@@ -232,7 +233,7 @@ static partial class ColumnChunkReader
                     state.GetDictionary<T>(), destination);
             }
             else if (!TryDecodeValuesIntoNative(dataPayload, column, checked((uint)physicalCount),
-                         header.Encoding, destination))
+                         header.Encoding, destination, ref state, bufferPool))
                 return false;
         }
 
@@ -1689,7 +1690,7 @@ static partial class ColumnChunkReader
                 state.GetDictionary<TValue>(), physicalValues);
         }
         else if (!TryDecodeValuesIntoNative(payload, column, checked((uint)physicalCount), encoding,
-                     physicalValues))
+                     physicalValues, ref state, bufferPool))
         {
             return false;
         }
@@ -1791,7 +1792,8 @@ static partial class ColumnChunkReader
             DecodeDictionaryIndexesIntoBuffer(dataPayload, header.ValueCount,
                 state.GetDictionary<T>(), destination);
         }
-        else if (!TryDecodeValuesIntoNative(dataPayload, column, header.ValueCount, header.Encoding, destination))
+        else if (!TryDecodeValuesIntoNative(dataPayload, column, header.ValueCount, header.Encoding, destination,
+                     ref state, bufferPool))
         {
             return false;
         }
@@ -1886,7 +1888,8 @@ static partial class ColumnChunkReader
             DecodeDictionaryIndexesIntoBuffer(payload, checked((uint)valueCount),
                 state.GetDictionary<TPhysical>(), physicalValues);
         }
-        else if (!TryDecodeValuesIntoNative(payload, column, checked((uint)valueCount), encoding, physicalValues))
+        else if (!TryDecodeValuesIntoNative(payload, column, checked((uint)valueCount), encoding, physicalValues,
+                     ref state, bufferPool))
         {
             buffer = default;
             return false;
@@ -2423,8 +2426,8 @@ static partial class ColumnChunkReader
             or ParquetPhysicalType.FixedLenByteArray
             or ParquetPhysicalType.Int96;
 
-    static bool TryDecodeValuesIntoNative<T>(ReadOnlySpan<byte> payload, Column column, uint valueCount,
-        EncodingKind encoding, Span<T> destination)
+    static bool TryDecodeValuesIntoNative<T, TState>(ReadOnlySpan<byte> payload, Column column, uint valueCount,
+        EncodingKind encoding, Span<T> destination, ref ColumnReadBuffers<TState> state, IParquetBufferPool bufferPool)
     {
         switch (encoding)
         {
@@ -2442,10 +2445,57 @@ static partial class ColumnChunkReader
                 return AlpDecoder.TryDecode(payload, column, valueCount, destination);
             case EncodingKind.DeltaBinaryPacked:
                 return TryDecodeDeltaBinaryPackedIntoNative(payload, column, destination);
+            case EncodingKind.DeltaLengthByteArray or EncodingKind.DeltaByteArray
+                when typeof(T) == typeof(decimal) && column.PhysicalType == ParquetPhysicalType.ByteArray:
+                DecodeDeltaDecimals(payload, column, encoding == EncodingKind.DeltaByteArray,
+                    Unsafe.As<Span<T>, Span<decimal>>(ref destination)[..(int)valueCount], ref state, bufferPool);
+                return true;
             case EncodingKind.DeltaByteArray:
                 return TryDecodeDeltaByteArrayIntoNative(payload, column, valueCount, destination);
             default:
                 return false;
+        }
+    }
+
+    static void DecodeDeltaDecimals<T>(ReadOnlySpan<byte> payload, Column column, bool usePrefixes,
+        Span<decimal> destination, ref ColumnReadBuffers<T> state, IParquetBufferPool bufferPool)
+    {
+        var prefixCount = usePrefixes ? destination.Length : 0;
+        var scratch = state.GetIntScratch(checked(prefixCount + destination.Length), bufferPool);
+        var prefixes = scratch[..prefixCount];
+        var lengths = scratch[prefixCount..];
+        if (usePrefixes)
+            payload = payload[DeltaBinaryPackedDecoder.ReadNonNegativeInt32WithConsumedBytes(payload, prefixes)..];
+        payload = payload[DeltaBinaryPackedDecoder.ReadNonNegativeInt32WithConsumedBytes(payload, lengths)..];
+
+        // Bound the reconstruction buffer by the largest actual value. Other writers can sign-extend
+        // a decimal beyond the width of the unscaled CLR integer.
+        var maxLength = 0;
+        var previousLength = 0;
+        var remaining = payload.Length;
+        for (var i = 0; i < lengths.Length; i++)
+        {
+            var prefix = usePrefixes ? prefixes[i] : 0;
+            if (prefix > previousLength || lengths[i] > remaining)
+                throw new CorruptParquetException($"Invalid delta decimal lengths for column '{column.Name}'.");
+            remaining -= lengths[i];
+            previousLength = prefix + lengths[i];
+            maxLength = Math.Max(maxLength, previousLength);
+        }
+        if (remaining != 0)
+            throw new CorruptParquetException($"Trailing delta decimal bytes for column '{column.Name}'.");
+
+        var value = usePrefixes ? state.GetPreviousBinaryValue(maxLength, bufferPool) : default;
+        for (var i = 0; i < lengths.Length; i++)
+        {
+            var suffix = payload[..lengths[i]];
+            payload = payload[lengths[i]..];
+            if (usePrefixes)
+            {
+                suffix.CopyTo(value[prefixes[i]..]);
+                suffix = value[..(prefixes[i] + lengths[i])];
+            }
+            destination[i] = ParquetDecimalConverter.ReadBigEndian(suffix, column);
         }
     }
 
