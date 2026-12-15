@@ -42,17 +42,18 @@ static class AlpEncoding
         var vectorCount = GetVectorCount(values.Length);
         ParquetBuffer offsetBuffer = default;
         ParquetBuffer encodedBuffer = default;
-        Span<uint> offsets = vectorCount <= MaxStackOffsets
-            ? stackalloc uint[vectorCount]
-            : (offsetBuffer = bufferWriters.RentScratch<uint>(checked((uint)vectorCount)))
-                .AsSpan<uint>()[..vectorCount];
-        var encoded = values.IsEmpty
-            ? Span<int>.Empty
-            : (encodedBuffer = bufferWriters.RentScratch<int>(
-                checked((uint)Math.Min(values.Length, VectorSize)))).AsSpan<int>()[..Math.Min(values.Length, VectorSize)];
-        var vectors = bufferWriters.CreatePageBufferWriter();
+        BufferWriter vectors = default;
         try
         {
+            Span<uint> offsets = vectorCount <= MaxStackOffsets
+                ? stackalloc uint[vectorCount]
+                : (offsetBuffer = bufferWriters.RentScratch<uint>(checked((uint)vectorCount)))
+                    .AsSpan<uint>()[..vectorCount];
+            var encoded = values.IsEmpty
+                ? Span<int>.Empty
+                : (encodedBuffer = bufferWriters.RentScratch<int>(
+                    checked((uint)Math.Min(values.Length, VectorSize)))).AsSpan<int>()[..Math.Min(values.Length, VectorSize)];
+            vectors = bufferWriters.CreatePageBufferWriter();
             for (var vectorIndex = 0; vectorIndex < vectorCount; vectorIndex++)
             {
                 offsets[vectorIndex] = checked((uint)(vectorCount * sizeof(uint) + vectors.WrittenLength));
@@ -78,17 +79,18 @@ static class AlpEncoding
         var vectorCount = GetVectorCount(values.Length);
         ParquetBuffer offsetBuffer = default;
         ParquetBuffer encodedBuffer = default;
-        Span<uint> offsets = vectorCount <= MaxStackOffsets
-            ? stackalloc uint[vectorCount]
-            : (offsetBuffer = bufferWriters.RentScratch<uint>(checked((uint)vectorCount)))
-                .AsSpan<uint>()[..vectorCount];
-        var encoded = values.IsEmpty
-            ? Span<long>.Empty
-            : (encodedBuffer = bufferWriters.RentScratch<long>(
-                checked((uint)Math.Min(values.Length, VectorSize)))).AsSpan<long>()[..Math.Min(values.Length, VectorSize)];
-        var vectors = bufferWriters.CreatePageBufferWriter();
+        BufferWriter vectors = default;
         try
         {
+            Span<uint> offsets = vectorCount <= MaxStackOffsets
+                ? stackalloc uint[vectorCount]
+                : (offsetBuffer = bufferWriters.RentScratch<uint>(checked((uint)vectorCount)))
+                    .AsSpan<uint>()[..vectorCount];
+            var encoded = values.IsEmpty
+                ? Span<long>.Empty
+                : (encodedBuffer = bufferWriters.RentScratch<long>(
+                    checked((uint)Math.Min(values.Length, VectorSize)))).AsSpan<long>()[..Math.Min(values.Length, VectorSize)];
+            vectors = bufferWriters.CreatePageBufferWriter();
             for (var vectorIndex = 0; vectorIndex < vectorCount; vectorIndex++)
             {
                 offsets[vectorIndex] = checked((uint)(vectorCount * sizeof(uint) + vectors.WrittenLength));
