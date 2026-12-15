@@ -2004,9 +2004,9 @@ public sealed class ParquetRowGenerator : IIncrementalGenerator
                         decimalPrecision > GetMaximumDecimalPrecision(column.TypeLength))
                         diagnostics.Add(new SchemaDiagnostic(DecimalPhysicalMismatch,
                             $"Column '{column.Name}' decimal precision {decimalPrecision} exceeds the capacity of its {column.TypeLength}-byte physical type."));
-                    if (IsDecimalClr(column.ClrTypeName) && decimalPrecision > 29)
+                    if (IsDecimalClr(column.ClrTypeName) && decimalPrecision > 38)
                         diagnostics.Add(new SchemaDiagnostic(InvalidDecimalDefinition,
-                            $"Column '{column.Name}' decimal precision {decimalPrecision} exceeds the System.Decimal maximum of 29."));
+                            $"Column '{column.Name}' decimal precision {decimalPrecision} exceeds the supported maximum of 38."));
                 }
                 if (IsDecimalClr(column.ClrTypeName) && logicalType.Value.Scale is int decimalScale && decimalScale > 28)
                     diagnostics.Add(new SchemaDiagnostic(InvalidDecimalDefinition,
