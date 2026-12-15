@@ -277,11 +277,13 @@ Plank.Reading.Physical.ParquetPage.Payload.get -> System.ReadOnlySpan<byte>
 Plank.Reading.Physical.ParquetPage.ParquetPage() -> void
 Plank.Reading.Physical.ParquetPageCursor
 Plank.Reading.Physical.ParquetPageCursor.Current.get -> Plank.Reading.Physical.ParquetPage
+Plank.Reading.Physical.ParquetPageCursor.CurrentBlockOffset.get -> int
 Plank.Reading.Physical.ParquetPageCursor.CurrentHeader.get -> Plank.Reading.PageHeader
 Plank.Reading.Physical.ParquetPageCursor.CurrentPayload.get -> System.ReadOnlySpan<byte>
 Plank.Reading.Physical.ParquetPageCursor.Dispose() -> void
 Plank.Reading.Physical.ParquetPageCursor.GetEnumerator() -> Plank.Reading.Physical.ParquetPageCursor
 Plank.Reading.Physical.ParquetPageCursor.MoveNext() -> bool
+Plank.Reading.Physical.ParquetPageCursor.MoveNextBlock() -> bool
 Plank.Reading.Physical.ParquetPageCursor.ParquetPageCursor() -> void
 Plank.Reading.Physical.ParquetRowGroupInfo
 Plank.Reading.Physical.ParquetRowGroupInfo.ColumnChunkOffset.get -> ulong
