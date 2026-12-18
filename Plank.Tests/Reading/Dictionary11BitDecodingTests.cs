@@ -143,7 +143,7 @@ internal sealed class Dictionary11BitDecodingTests
     [Test]
     public void Int32SmallBitWidthDecoderHandlesVectorScalarAndCorruptBoundaries()
     {
-        foreach (var bitWidth in new[] { 1, 2, 8, 9 })
+        foreach (var bitWidth in new[] { 1, 2, 7, 8, 9, 10 })
         {
             var dictionaryLength = 1 << bitWidth;
             var dictionary = Enumerable.Range(0, dictionaryLength)
