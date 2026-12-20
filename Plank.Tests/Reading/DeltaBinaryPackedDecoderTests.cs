@@ -173,7 +173,7 @@ internal sealed class DeltaBinaryPackedDecoderTests
     public void ReadIntegerResidualsPreserveLanesTailsAndWrapping(int bitWidth)
     {
         foreach (var count in new[] { 32, 33, 34, 128, 129, 130, 257 })
-        foreach (var minDelta in new[] { -17L, int.MaxValue, (long)int.MinValue })
+        foreach (var minDelta in new[] { -17L, int.MaxValue, (long)int.MinValue, 4_294_967_285L, long.MaxValue - ushort.MaxValue })
         {
             var payload = new List<byte>();
             WriteUnsignedVarIntReference(128, payload);
@@ -1106,7 +1106,7 @@ internal sealed class DeltaBinaryPackedDecoderTests
     }
 
     [Test]
-    public void ReadInt32RejectsInt64WidthMinimumDelta()
+    public async Task ReadInt32WrapsASumThatLeavesTheInt64Range()
     {
         var payload = new List<byte>();
         WriteUnsignedVarIntReference(128, payload);
@@ -1122,8 +1122,10 @@ internal sealed class DeltaBinaryPackedDecoderTests
         Array.Fill(deltas, long.MaxValue, 4, deltas.Length - 4);
         WriteDeltaBlockReference(deltas, long.MaxValue, payload);
 
-        Assert.Throws<CorruptParquetException>(() =>
-            DeltaBinaryPackedDecoder.ReadInt32(payload.ToArray(), new int[5]));
+        var destination = new int[5];
+        DeltaBinaryPackedDecoder.ReadInt32(payload.ToArray(), destination);
+
+        await Assert.That(destination).IsEquivalentTo(new[] { 0, 0, -1, -1, -2 });
     }
 
     [Test]

@@ -1429,17 +1429,16 @@ static partial class DeltaBinaryPackedDecoder
         Unsafe.As<Span<T>, Span<ushort>>(ref destination)[index] = unchecked((ushort)value);
     }
 
+    // The Parquet format defines DELTA_BINARY_PACKED first value and minimum delta as
+    // zigzag ULEB128 integers without capping INT32 streams to 32 bits, and writers
+    // such as Parquet.Net emit 33-bit zigzag varints for UINT_32 values and wrapped
+    // unsigned deltas. Decode zigzag on 64 bits first, then narrow modulo 2^32 to
+    // match INT32 two's-complement delta arithmetic.
     static int ReadInt32FirstValue(ref DeltaBinaryPackedReader reader)
-    {
-        var value = ReadHeaderVarUInt32(ref reader, "first value");
-        return (int)(value >> 1) ^ -(int)(value & 1);
-    }
+        => NarrowInt32(reader.ReadZigZagInt64());
 
     static long ReadInt32MinimumDelta(ref DeltaBinaryPackedReader reader)
-    {
-        var value = ReadHeaderVarUInt32(ref reader, "minimum delta");
-        return (int)(value >> 1) ^ -(int)(value & 1);
-    }
+        => NarrowInt32(reader.ReadZigZagInt64());
 
     static uint ReadValueCount(ref DeltaBinaryPackedReader reader)
         => ReadHeaderVarUInt32(ref reader, "value count", int.MaxValue);
