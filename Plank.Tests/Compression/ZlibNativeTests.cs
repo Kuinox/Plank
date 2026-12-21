@@ -92,7 +92,9 @@ internal sealed class ZlibNativeTests
         try
         {
             // Force several deflate calls for an incompressible input.
-            GzipDeflater.Compress(level, payload, new byte[1024], ref destination);
+            using var source = new BufferWriter(DefaultParquetBufferPool.Shared, 4096, 4096);
+            source.Write(payload);
+            GzipDeflater.Compress(level, in source, new byte[1024], ref destination);
             var compressed = new byte[destination.WrittenLength];
             destination.CopyTo(compressed);
             return compressed;

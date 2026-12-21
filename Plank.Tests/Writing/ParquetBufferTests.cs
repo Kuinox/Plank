@@ -6,6 +6,21 @@ namespace Plank.Tests.Writing;
 internal sealed class ParquetBufferTests
 {
     [Test]
+    public void LargestRentFitsAtEveryCacheColor()
+    {
+        // Exercise the arithmetic without allocating 2 GiB or relying on the shared pool's next color.
+        const int alignment = 64;
+        for (var color = 0; color < 64; color++)
+        {
+            var required = checked(DefaultParquetBufferPool.MaximumRentByteLength + alignment * (1 + color));
+            var expected = (required + 63L) & ~63L;
+            if (DefaultParquetBufferPool.Align(required, alignment) != expected)
+                throw new InvalidOperationException($"Incorrect allocation size for color {color}.");
+        }
+        Assert.Throws<OverflowException>(() => DefaultParquetBufferPool.Align(int.MaxValue, alignment));
+    }
+
+    [Test]
     public void LargeBuffersStaggerAlignedPayloadsAndReuseRetainedStorage()
     {
         using var pool = new DefaultParquetBufferPool(ParquetBufferRetentionPolicy.ZeroAllocation);

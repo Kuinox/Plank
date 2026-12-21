@@ -57,3 +57,20 @@ foreach (ParquetPage page in reader.OpenPages(rowGroupOrdinal, columnOrdinal))
 [`OpenPages`](xref:Plank.Reading.Physical.ParquetFileReader.OpenPages(System.Int32,System.Int32)) returns a [`ParquetPageCursor`](xref:Plank.Reading.Physical.ParquetPageCursor) for one row-group column.
 
 Each page exposes a parsed [`PageHeader`](xref:Plank.Reading.PageHeader) and a payload byte span. The payload is still parquet-encoded column data; dictionary encoding, levels, and values are decoded by the logical read layer.
+
+## Read blocks instead of whole pages
+
+```csharp
+using var cursor = reader.OpenPages(rowGroupOrdinal, columnOrdinal);
+while (cursor.MoveNextBlock())
+{
+    PageHeader header = cursor.CurrentHeader;
+    int offsetInPage = cursor.CurrentBlockOffset;
+    ReadOnlySpan<byte> block = cursor.CurrentPayload;
+    // Consume this block before advancing the cursor.
+}
+```
+
+Each block contains at most 256 KiB. Offset zero starts a page, including an empty page. The header describes the whole page, and a value or length prefix can straddle two blocks. Calling `MoveNext()` instead skips the rest of the current page and returns the next whole page.
+
+For uncompressed pages without a checksum to verify, the cursor reads only the requested blocks or borrows the source memory. For compressed pages or when verifying a page CRC, it currently materializes or borrows the full page before exposing any blocks. Whole-page reads still require contiguous storage.

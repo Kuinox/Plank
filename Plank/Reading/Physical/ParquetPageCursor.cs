@@ -16,6 +16,14 @@ public struct ParquetPageCursor : IDisposable
     long _chunkLength;
     long _offset;
     int _payloadLength;
+    int _directPlainWidth;
+    bool _blockMode;
+    bool _bufferedPage;
+    int _remainingSourceBytes;
+    internal int RemainingPlainBytes => _remainingSourceBytes;
+
+    /// <summary>Byte offset of the current block within its uncompressed page, or zero for whole pages.</summary>
+    public int CurrentBlockOffset { get; private set; }
     int _nextCandidatePageOrdinal;
     int _pendingPageOrdinal;
     ulong _dataValueCount;
@@ -76,9 +84,11 @@ public struct ParquetPageCursor : IDisposable
         get
         {
             ValidateCurrent();
-            return _borrowedPayload.IsEmpty
-                ? _payloadBuffer.Span[.._payloadLength]
-                : _borrowedPayload.Span;
+            var payload = CurrentPayloadUnchecked;
+            if (!_bufferedPage)
+                return payload;
+            var remaining = payload[CurrentBlockOffset..];
+            return remaining[..Math.Min(remaining.Length, ColumnChunkReader.DecodeBatchSizeBytes)];
         }
     }
 
@@ -94,9 +104,55 @@ public struct ParquetPageCursor : IDisposable
     public ParquetPageCursor GetEnumerator()
         => this;
 
-    public bool MoveNext()
+    // The logical reader can supply the final typed output buffer instead of cursor storage.
+    internal void EnableDirectPlainReads(int width) => _directPlainWidth = width;
+
+    internal void ReadPlainBatch(Span<byte> destination)
     {
         var owner = GetOwner();
+        if ((uint)destination.Length > (uint)_remainingSourceBytes)
+            throw new ArgumentOutOfRangeException(nameof(destination));
+        owner.Source.ReadExactly(_chunk.ChunkOffset + (ulong)(_offset - _remainingSourceBytes), destination);
+        _remainingSourceBytes -= destination.Length;
+    }
+
+    /// <summary>
+    /// Advances by at most 256 KiB within a page. CurrentHeader describes the entire page;
+    /// CurrentPayload and Current.Payload expose only this block. An empty page yields one empty block.
+    /// Uncompressed pages can be read incrementally. Compressed pages and verified checksums still
+    /// require the full page before returning the first block. MoveNext skips any remaining blocks.
+    /// </summary>
+    public bool MoveNextBlock()
+    {
+        var owner = GetOwner();
+        if (_bufferedPage && _payloadLength - CurrentBlockOffset >
+            ColumnChunkReader.DecodeBatchSizeBytes)
+        {
+            CurrentBlockOffset += ColumnChunkReader.DecodeBatchSizeBytes;
+            return true;
+        }
+        if (_remainingSourceBytes == 0 && !MoveNextPage(owner, blocks: true))
+            return false;
+        if (_remainingSourceBytes != 0)
+        {
+            var offset = (int)CurrentHeader.UncompressedPageSize - _remainingSourceBytes;
+            var length = Math.Min(_remainingSourceBytes, ColumnChunkReader.DecodeBatchSizeBytes);
+            EnsurePayloadBuffer(owner, length);
+            ReadPlainBatch(_payloadBuffer.Span[..length]);
+            CurrentBlockOffset = offset;
+            _payloadLength = length;
+        }
+        return true;
+    }
+
+    public bool MoveNext() => MoveNextPage(GetOwner(), blocks: false);
+
+    bool MoveNextPage(ParquetFileReader owner, bool blocks)
+    {
+        _blockMode = blocks;
+        _bufferedPage = false;
+        CurrentBlockOffset = 0;
+        _remainingSourceBytes = 0;
         if (_pruner is not null)
             return MoveNextPruned(owner);
         if (_offset >= _chunkLength)
@@ -240,6 +296,14 @@ public struct ParquetPageCursor : IDisposable
                 _borrowedPayload = borrowedPayload;
                 payload = borrowedPayload.Span;
             }
+            else if (compressedLength > 0 && !(owner.VerifyPageCrc && header.Crc.HasValue) &&
+                (_blockMode || CanReadPlainDirectly(header, compressedLength)))
+            {
+                // No transform or checksum needs the full page. Keep only the unread suffix.
+                _remainingSourceBytes = compressedLength;
+                CommitPage(header, 0, nextOffset, dataValueCount);
+                return true;
+            }
             else
             {
                 EnsurePayloadBuffer(owner, compressedLength);
@@ -283,7 +347,7 @@ public struct ParquetPageCursor : IDisposable
 
         if (compressedLength > 0)
         {
-            using var compressed = owner.BufferPool.Rent(checked((uint)compressedLength));
+            using var compressed = RentPayloadBuffer(owner.BufferPool, compressedLength);
             var compressedPayload = compressed.Span[..compressedLength];
             owner.Source.ReadExactly(sourceOffset, compressedPayload);
             if (verifyPageCrc)
@@ -305,10 +369,18 @@ public struct ParquetPageCursor : IDisposable
         return true;
     }
 
+    bool CanReadPlainDirectly(PageHeader header, int length)
+        => _directPlainWidth != 0 && header.Type is PageHeaderType.DataPage or PageHeaderType.DataPageV2 &&
+            header.Encoding == EncodingKind.Plain &&
+            (header.Type != PageHeaderType.DataPageV2 || (header.NullCount == 0 &&
+                header.RepetitionLevelsByteLength == 0 && header.DefinitionLevelsByteLength == 0)) &&
+            (long)header.ValueCount * _directPlainWidth == length;
+
     void CommitPage(PageHeader header, int payloadLength, long nextOffset, ulong dataValueCount)
     {
         // An I/O failure must not advance this cursor past the page being read.
         CurrentHeader = header;
+        _bufferedPage = _blockMode && _remainingSourceBytes == 0;
         _payloadLength = payloadLength;
         _offset = nextOffset;
         _dataValueCount = dataValueCount;
@@ -374,7 +446,15 @@ public struct ParquetPageCursor : IDisposable
             return;
 
         ReturnPayloadBuffer();
-        _payloadBuffer = owner.BufferPool.Rent(checked((uint)length));
+        _payloadBuffer = RentPayloadBuffer(owner.BufferPool, length);
+    }
+
+    static ParquetBuffer RentPayloadBuffer(IParquetBufferPool pool, int length)
+    {
+        if (length > DefaultParquetBufferPool.MaximumRentByteLength && pool is DefaultParquetBufferPool)
+            throw new NotSupportedException(
+                $"Page payload of {length} bytes exceeds the default buffer pool limit of {DefaultParquetBufferPool.MaximumRentByteLength} bytes.");
+        return pool.Rent(checked((uint)length));
     }
 
     void ReturnPayloadBuffer()
