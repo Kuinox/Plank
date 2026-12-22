@@ -1763,7 +1763,7 @@ static partial class ColumnChunkReader
                         $"Definition levels contain {physicalCount} values, expected {header.ValueCount - header.NullCount}.");
             }
             if (header.NullCount != 0)
-                return false;
+                throw NullsInNonNullableColumn<T>(column);
             dataPayload = payload[levelBytes..];
         }
         else if (column.Options.Repetition == ParquetRepetition.Optional)
@@ -1773,7 +1773,7 @@ static partial class ColumnChunkReader
             DecodeDefinitionLevels(payload.Slice(offset, length), PageValueCount(header, "values"),
                 header.DefinitionLevelEncoding, [], out var physicalCount);
             if (physicalCount != header.ValueCount)
-                return false;
+                throw NullsInNonNullableColumn<T>(column);
             dataPayload = payload[(offset + length)..];
         }
         else
@@ -1801,6 +1801,10 @@ static partial class ColumnChunkReader
         buffer = state.CreateNativeBuffer(valueCount);
         return true;
     }
+
+    static NotSupportedException NullsInNonNullableColumn<T>(Column column)
+        => new($"Column '{column.Name}' contains nulls and cannot be read as non-nullable '{typeof(T)}'. " +
+            $"Use '{typeof(T)}?' instead.");
 
     static void DecodePlainDateTimes<T>(ReadOnlySpan<byte> payload, Span<T> destination,
         LogicalType? logicalType) where T : struct

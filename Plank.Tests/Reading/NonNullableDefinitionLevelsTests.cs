@@ -126,6 +126,38 @@ internal sealed class NonNullableDefinitionLevelsTests
     }
 
     [Test]
+    [Arguments(ParquetDataPageVersion.V1)]
+    [Arguments(ParquetDataPageVersion.V2)]
+    public void DictionaryNullsSuggestNullableByte(ParquetDataPageVersion version)
+    {
+        var schema = new ParquetSchema([ColumnDefinition.OptionalLeaf("EDID", ParquetPhysicalType.Int32,
+            new ColumnOptions(encodings: [EncodingKind.RleDictionary]), new LogicalType.Int(8, false))]);
+        using var output = new MemoryStream();
+        using (var writer = schema.CreateWriter(output, new ParquetWriterOptions { DataPageVersion = version }))
+        {
+            var group = writer.StartRowGroup();
+            var column = group.CreateSerializedColumn<byte?>(schema.LeafColumns[0]);
+            column.Serialize([111, null, 112, 111]);
+            group.Write(column);
+            writer.CloseFile();
+        }
+        using var reader = new ParquetReader();
+        reader.Reset(new MemoryStream(output.ToArray(), writable: false));
+        var error = Assert.Throws<NotSupportedException>(() =>
+        {
+            foreach (var b in reader.RowGroups[0].Column<byte>(0)) _ = b.Count;
+        });
+        if (!error.Message.Contains("Column 'EDID' contains nulls", StringComparison.Ordinal) ||
+            !error.Message.Contains("System.Byte?", StringComparison.Ordinal))
+            throw new InvalidOperationException(error.Message);
+
+        var values = new List<byte?>();
+        foreach (var b in reader.RowGroups[0].Column<byte?>(0)) values.AddRange(b.Values);
+        if (!values.SequenceEqual(new byte?[] { 111, null, 112, 111 }))
+            throw new InvalidOperationException("Nullable values changed.");
+    }
+
+    [Test]
     [Arguments(ParquetDataPageVersion.V1, EncodingKind.Plain)]
     [Arguments(ParquetDataPageVersion.V2, EncodingKind.Plain)]
     [Arguments(ParquetDataPageVersion.V1, EncodingKind.DeltaBinaryPacked)]
