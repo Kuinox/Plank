@@ -14,8 +14,9 @@ static class StatisticsThriftReader
         var hasMaximum = false;
         var hasNullCount = false;
         var hasDistinctCount = false;
-        var minimumExact = true;
-        var maximumExact = true;
+        // Without the flag a bound may be a shortened value, so it is not known to be exact.
+        var minimumExact = false;
+        var maximumExact = false;
 
         reader.BeginStruct(structType);
         while (reader.TryReadFieldHeader(out var fieldId, out var type, out var inlineBool))
