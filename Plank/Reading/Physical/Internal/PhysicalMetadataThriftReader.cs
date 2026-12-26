@@ -129,35 +129,33 @@ static class PhysicalMetadataThriftReader
         var nodeCount = checked((int)count);
         metadata.SchemaNodeBuffer = Rent<ParquetSchemaNodeInfo>(bufferPool, nodeCount);
         metadata.ColumnBuffer = Rent<ParquetColumnSchemaInfo>(bufferPool, nodeCount);
-        using var parentStackBuffer = Rent<int>(bufferPool, nodeCount);
-        using var remainingChildrenBuffer = Rent<int>(bufferPool, nodeCount);
-        var parentStack = ParquetBuffer.AsSpan<int>(parentStackBuffer, nodeCount);
-        var remainingChildren = ParquetBuffer.AsSpan<int>(remainingChildrenBuffer, nodeCount);
+        using var parentStackBuffer = Rent<OpenSchemaGroup>(bufferPool, nodeCount);
+        var parentStack = ParquetBuffer.AsSpan<OpenSchemaGroup>(parentStackBuffer, nodeCount);
         var schemaNodes = metadata.SchemaNodeStorage;
         var columns = metadata.ColumnStorage;
         var depth = 0;
         for (var ordinal = 0; ordinal < nodeCount; ordinal++)
         {
-            while (depth > 0 && remainingChildren[depth - 1] == 0)
+            while (depth > 0 && parentStack[depth - 1].RemainingChildren == 0)
                 depth--;
 
-            var parentOrdinal = depth == 0 ? -1 : parentStack[depth - 1];
-            if (depth > 0)
-                remainingChildren[depth - 1]--;
-
+            var parentOrdinal = depth == 0 ? -1 : parentStack[depth - 1].Ordinal;
             var node = ReadSchemaNode(ref reader, elementType, ordinal, parentOrdinal);
             schemaNodes[ordinal] = node;
+
+            // Levels add up from the root, which has none of its own.
+            var maxRepetitionLevel = 0;
+            var maxDefinitionLevel = 0;
+            if (depth > 0)
+            {
+                ref var parent = ref parentStack[depth - 1];
+                parent.RemainingChildren--;
+                maxRepetitionLevel = parent.MaxRepetitionLevel + (node.Repetition == ParquetRepetition.Repeated ? 1 : 0);
+                maxDefinitionLevel = parent.MaxDefinitionLevel + (node.Repetition != ParquetRepetition.Required ? 1 : 0);
+            }
+
             if (node.PhysicalType.HasValue)
             {
-                var maxRepetitionLevel = 0;
-                var maxDefinitionLevel = 0;
-                var ancestor = ordinal;
-                while (ancestor >= 0 && schemaNodes[ancestor].ParentOrdinal >= 0)
-                {
-                    if (schemaNodes[ancestor].Repetition == ParquetRepetition.Repeated) maxRepetitionLevel++;
-                    if (schemaNodes[ancestor].Repetition != ParquetRepetition.Required) maxDefinitionLevel++;
-                    ancestor = schemaNodes[ancestor].ParentOrdinal;
-                }
                 var columnOrdinal = metadata.ColumnCount++;
                 columns[columnOrdinal] = new ParquetColumnSchemaInfo(columnOrdinal, ordinal, depth,
                     node.PhysicalType.Value, node.TypeLength, node.LogicalType, maxRepetitionLevel, maxDefinitionLevel);
@@ -166,17 +164,30 @@ static class PhysicalMetadataThriftReader
             if (node.ChildCount <= 0)
                 continue;
 
-            parentStack[depth] = ordinal;
-            remainingChildren[depth] = node.ChildCount;
-            depth++;
+            parentStack[depth++] = new OpenSchemaGroup
+            {
+                Ordinal = ordinal,
+                RemainingChildren = node.ChildCount,
+                MaxRepetitionLevel = maxRepetitionLevel,
+                MaxDefinitionLevel = maxDefinitionLevel
+            };
         }
 
-        while (depth > 0 && remainingChildren[depth - 1] == 0)
+        while (depth > 0 && parentStack[depth - 1].RemainingChildren == 0)
             depth--;
         if (depth != 0)
             throw new CorruptParquetException("Schema node list ended before all declared child nodes were read.");
 
         metadata.SchemaNodeCount = nodeCount;
+    }
+
+    // A group whose children are being read, with the levels of a value inside it.
+    struct OpenSchemaGroup
+    {
+        internal int Ordinal;
+        internal int RemainingChildren;
+        internal int MaxRepetitionLevel;
+        internal int MaxDefinitionLevel;
     }
 
     static ParquetSchemaNodeInfo ReadSchemaNode(ref CompactProtocolReader reader, CompactProtocolType wireType,
@@ -539,14 +550,14 @@ static class PhysicalMetadataThriftReader
         {
             var metadataStart = reader.Offset;
             rowGroups[ordinal] = ReadRowGroup(ref reader, elementType, metadata, ordinal,
-                metadata.FooterOffset + (ulong)metadataStart, metadataStart);
+                metadata.FooterOffset + (ulong)metadataStart, metadataStart, bufferPool);
         }
         metadata.RowGroupCount = rowGroupCount;
     }
 
     static ParquetRowGroupInfo ReadRowGroup(ref CompactProtocolReader reader, CompactProtocolType wireType,
         ParquetFileMetadata metadata,
-        int ordinal, ulong metadataOffset, int metadataStart)
+        int ordinal, ulong metadataOffset, int metadataStart, IParquetBufferPool bufferPool)
     {
         var columnChunkOffset = 0UL;
         var rowCount = 0UL;
@@ -563,7 +574,7 @@ static class PhysicalMetadataThriftReader
             switch (fieldId)
             {
                 case 1:
-                    columnCount = ReadColumns(ref reader, type, metadata, ordinal);
+                    columnCount = ReadColumns(ref reader, type, metadata, ordinal, bufferPool);
                     break;
                 case 2:
                     _ = reader.ReadI64(type);
@@ -672,7 +683,7 @@ static class PhysicalMetadataThriftReader
     }
 
     static int ReadColumns(ref CompactProtocolReader reader, CompactProtocolType wireType,
-        ParquetFileMetadata metadata, int rowGroupOrdinal)
+        ParquetFileMetadata metadata, int rowGroupOrdinal, IParquetBufferPool bufferPool)
     {
         var (count, elementType) = reader.ReadListHeader(wireType);
         if (elementType != CompactProtocolType.Struct)
@@ -689,14 +700,15 @@ static class PhysicalMetadataThriftReader
             throw new CorruptParquetException("Column chunk metadata exceeds allocated row group capacity.");
 
         for (var i = 0; i < columnCount; i++)
-            columnChunks[metadata.ColumnChunkCount++] = ReadColumn(ref reader, elementType, metadata, rowGroupOrdinal, i);
+            columnChunks[metadata.ColumnChunkCount++] = ReadColumn(ref reader, elementType, metadata, rowGroupOrdinal, i,
+                bufferPool);
 
         return columnCount;
     }
 
     static ParquetColumnChunkInfo ReadColumn(ref CompactProtocolReader reader, CompactProtocolType wireType,
         ParquetFileMetadata metadata,
-        int rowGroupOrdinal, int expectedColumnOrdinal)
+        int rowGroupOrdinal, int expectedColumnOrdinal, IParquetBufferPool bufferPool)
     {
         var dataPageOffset = 0UL;
         var dictionaryPageOffset = 0UL;
@@ -729,7 +741,7 @@ static class PhysicalMetadataThriftReader
                     ReadColumnMetadata(ref reader, type, metadata, ref physicalType, ref compression, ref dataPageOffset,
                         ref dictionaryPageOffset, ref totalCompressedSize, ref totalUncompressedSize, ref valueCount,
                         ref encodings, ref statistics, ref geospatialOffset, ref geospatialLength, ref bloomFilterOffset, ref bloomFilterLength,
-                        expectedColumnOrdinal);
+                        expectedColumnOrdinal, bufferPool);
                     break;
                 case 4:
                     offsetIndexOffset = reader.ReadI64AsU64(type);
@@ -765,7 +777,7 @@ static class PhysicalMetadataThriftReader
         ref ulong dictionaryPageOffset, ref ulong totalCompressedSize, ref ulong totalUncompressedSize,
         ref ulong valueCount, ref ParquetColumnChunkEncodings encodings, ref EncodedStatistics statistics,
         ref int geospatialOffset, ref int geospatialLength,
-        ref ulong bloomFilterOffset, ref uint bloomFilterLength, int expectedColumnOrdinal)
+        ref ulong bloomFilterOffset, ref uint bloomFilterLength, int expectedColumnOrdinal, IParquetBufferPool bufferPool)
     {
         var requiredFields = new RequiredFields();
         var sizeStatistics = default(SizeStatistics);
@@ -782,7 +794,7 @@ static class PhysicalMetadataThriftReader
                     encodings = ReadEncodings(ref reader, type);
                     break;
                 case 3:
-                    ReadAndValidatePath(ref reader, type, metadata, expectedColumnOrdinal);
+                    ReadAndValidatePath(ref reader, type, metadata, expectedColumnOrdinal, bufferPool);
                     break;
                 case 4:
                     compression = ParquetThriftConversions.ReadCompression(reader.ReadI32(type));
@@ -907,7 +919,7 @@ static class PhysicalMetadataThriftReader
 
     static void ReadAndValidatePath(ref CompactProtocolReader reader, CompactProtocolType wireType,
         ParquetFileMetadata metadata,
-        int expectedColumnOrdinal)
+        int expectedColumnOrdinal, IParquetBufferPool bufferPool)
     {
         var (count, elementType) = reader.ReadListHeader(wireType);
         if (elementType != CompactProtocolType.Binary)
@@ -923,17 +935,35 @@ static class PhysicalMetadataThriftReader
             throw new CorruptParquetException(
                 $"Column chunk path has {count} segments, but schema column {expectedColumnOrdinal} has {column.PathSegmentCount}.");
 
-        for (var segmentOrdinal = 0; segmentOrdinal < column.PathSegmentCount; segmentOrdinal++)
+        // Nodes only link to their parent, so list the path once instead of climbing from the leaf for each segment.
+        ParquetBuffer rentedOrdinals = default;
+        try
         {
-            var actual = reader.ReadBinary(elementType);
+            Span<int> pathOrdinals = column.PathSegmentCount <= 64
+                ? stackalloc int[column.PathSegmentCount]
+                : ParquetBuffer.AsSpan<int>(rentedOrdinals = Rent<int>(bufferPool, column.PathSegmentCount),
+                    column.PathSegmentCount);
+            var schemaNodes = metadata.SchemaNodeStorage;
             var nodeOrdinal = column.NodeOrdinal;
-            for (var i = column.PathSegmentCount - 1; i > segmentOrdinal; i--)
-                nodeOrdinal = metadata.SchemaNodeStorage[nodeOrdinal].ParentOrdinal;
-            var node = metadata.SchemaNodeStorage[nodeOrdinal];
-            var expected = metadata.FooterBytes.Slice(node.NameOffset, node.NameLength);
-            if (!actual.SequenceEqual(expected))
-                throw new CorruptParquetException(
-                    $"Column chunk path does not match schema column {expectedColumnOrdinal}.");
+            for (var i = pathOrdinals.Length - 1; i >= 0; i--)
+            {
+                pathOrdinals[i] = nodeOrdinal;
+                nodeOrdinal = schemaNodes[nodeOrdinal].ParentOrdinal;
+            }
+
+            foreach (var ordinal in pathOrdinals)
+            {
+                var actual = reader.ReadBinary(elementType);
+                var node = schemaNodes[ordinal];
+                var expected = metadata.FooterBytes.Slice(node.NameOffset, node.NameLength);
+                if (!actual.SequenceEqual(expected))
+                    throw new CorruptParquetException(
+                        $"Column chunk path does not match schema column {expectedColumnOrdinal}.");
+            }
+        }
+        finally
+        {
+            rentedOrdinals.Dispose();
         }
     }
 
