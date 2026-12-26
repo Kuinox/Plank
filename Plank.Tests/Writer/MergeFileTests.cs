@@ -92,6 +92,43 @@ internal sealed class MergeFileTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public void MergedBoundsWithoutColumnOrdersAreNotRelabelledAsTypeOrder(bool inPlace)
+    {
+        // Written by parquet-rs with min_value/max_value and a ColumnIndex, but no column_orders.
+        var sourceBytes = ParquetTestingCorpus.ReadAllBytes("data/data_index_bloom_encoding_with_length.parquet");
+        using var discovery = new Plank.Reading.Logical.ParquetReader();
+        discovery.Reset(new MemoryStream(sourceBytes));
+        using var destination = new MemoryParquetSource(inPlace ? sourceBytes : null);
+        using var first = new MemoryReadSource(sourceBytes);
+        using var second = new MemoryReadSource(sourceBytes);
+        var merger = inPlace
+            ? discovery.Schema.CreateMerger(destination)
+            : discovery.Schema.CreateMerger(first, destination);
+        merger.AppendFile(second);
+        merger.CloseFile();
+
+        using var sourceReader = new ParquetFileReader();
+        sourceReader.Reset(new MemoryStream(sourceBytes));
+        using var reader = new ParquetFileReader();
+        reader.Reset(new MemoryStream(destination.ToArray()));
+        var original = sourceReader.Metadata.ColumnChunk(0, 0);
+        if (!original.Statistics.HasMinimum || original.ColumnIndexLength == 0)
+            throw new InvalidOperationException("The source file should have bounds and a ColumnIndex.");
+        for (var rowGroup = 0; rowGroup < 2; rowGroup++)
+        {
+            var chunk = reader.Metadata.ColumnChunk(rowGroup, 0);
+            if (chunk.Statistics.HasMinimum || chunk.Statistics.HasMaximum || chunk.ColumnIndexLength != 0)
+                throw new InvalidOperationException(
+                    $"Row group {rowGroup} publishes bounds of undefined order under TYPE_ORDER.");
+            if (chunk.OffsetIndexLength == 0 || chunk.BloomFilterLength != original.BloomFilterLength ||
+                chunk.ValueCount != original.ValueCount)
+                throw new InvalidOperationException($"Row group {rowGroup} lost metadata unrelated to its bounds.");
+        }
+    }
+
+    [Test]
     public async Task PreservesSortingColumnsForEachImportedRowGroup()
     {
         var schema = new ParquetSchema([
