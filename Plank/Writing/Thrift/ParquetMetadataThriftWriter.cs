@@ -867,7 +867,8 @@ static class ParquetMetadataThriftWriter
     static void WriteImportedStatistics(ref CompactWriter writer, in EncodedStatistics statistics,
         ReadOnlySpan<byte> sourceFooter, bool writeBounds)
     {
-        if (!statistics.HasValues || !writeBounds && !statistics.HasNullCount && !statistics.HasDistinctCount)
+        if (!statistics.HasValues || !writeBounds && !statistics.HasNullCount && !statistics.HasDistinctCount
+            && !statistics.HasNanCount)
             return;
 
         writer.WriteFieldHeader(12, CompactType.Struct);
@@ -886,6 +887,8 @@ static class ParquetMetadataThriftWriter
             writer.WriteFieldBool(7, statistics.IsMaximumExact);
         if (writeBounds && statistics.HasMinimum)
             writer.WriteFieldBool(8, statistics.IsMinimumExact);
+        if (statistics.HasNanCount)
+            writer.WriteFieldI64(9, statistics.NanCount);
         writer.EndStruct(previous);
     }
 
