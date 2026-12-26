@@ -11,6 +11,8 @@ static class PhysicalMetadataThriftReader
         var reader = new CompactProtocolReader(metadata.FooterBytes);
         reader.BeginRootStruct();
         var required = new RequiredFields();
+        var rowGroupsReader = default(CompactProtocolReader);
+        CompactProtocolType? deferredRowGroupsType = null;
         while (reader.TryReadFieldHeader(out var fieldId, out var type, out var inlineBool))
         {
             // Repeated fields could re-rent metadata buffers over previous rentals, leaking them,
@@ -35,6 +37,12 @@ static class PhysicalMetadataThriftReader
                     if (reader.ReadI64(type) < 0)
                         throw new CorruptParquetException("FileMetaData.num_rows cannot be negative.");
                     break;
+                // Row groups are read against the schema. Thrift does not order fields, so the schema may come later.
+                case 4 when (required.Seen & (1u << 2)) == 0:
+                    rowGroupsReader = reader;
+                    deferredRowGroupsType = type;
+                    reader.Skip(type, inlineBool);
+                    break;
                 case 4:
                     ReadRowGroups(ref reader, type, metadata, bufferPool);
                     break;
@@ -55,6 +63,8 @@ static class PhysicalMetadataThriftReader
             }
         }
         required.Validate(ParquetRequiredFields.FileMetaData);
+        if (deferredRowGroupsType is { } rowGroupsType)
+            ReadRowGroups(ref rowGroupsReader, rowGroupsType, metadata, bufferPool);
     }
 
     static void ReadKeyValueMetadata(ref CompactProtocolReader reader, CompactProtocolType wireType,
@@ -189,6 +199,8 @@ static class PhysicalMetadataThriftReader
         var nameLength = 0;
         var childCount = 0;
         var convertedType = -1;
+        var scale = 0;
+        var precision = 0;
         var logicalType = default(LogicalTypeInfo);
         var hasLogicalType = false;
         var annotation = NodeKind.Group;
@@ -225,11 +237,10 @@ static class PhysicalMetadataThriftReader
                     convertedType = reader.ReadI32(type);
                     break;
                 case 7:
-                    logicalType = new LogicalTypeInfo(LogicalTypeKind.Decimal, Scale: reader.ReadI32(type));
+                    scale = reader.ReadI32(type);
                     break;
                 case 8:
-                    logicalType = new LogicalTypeInfo(LogicalTypeKind.Decimal, Precision: reader.ReadI32(type),
-                        Scale: logicalType.Scale);
+                    precision = reader.ReadI32(type);
                     break;
                 case 9:
                     schemaFieldId = reader.ReadI32(type);
@@ -248,7 +259,7 @@ static class PhysicalMetadataThriftReader
         if (nameLength == 0 && parentOrdinal >= 0)
             throw new CorruptParquetException("Schema node is missing its name.");
         if (!hasLogicalType)
-            (logicalType, annotation) = ReadConvertedType(convertedType, logicalType);
+            (logicalType, annotation) = ReadConvertedType(convertedType, precision, scale);
 
         var kind = physicalType.HasValue
             ? NodeKind.Leaf
@@ -491,14 +502,14 @@ static class PhysicalMetadataThriftReader
     }
 
     static (LogicalTypeInfo LogicalType, NodeKind Annotation) ReadConvertedType(int convertedType,
-        LogicalTypeInfo decimalType)
+        int precision, int scale)
         => convertedType switch
         {
             0 => (new LogicalTypeInfo(LogicalTypeKind.String), NodeKind.Group),
             1 or 2 => (default, NodeKind.Map),
             3 => (default, NodeKind.List),
             4 => (new LogicalTypeInfo(LogicalTypeKind.Enum), NodeKind.Group),
-            5 => (new LogicalTypeInfo(LogicalTypeKind.Decimal, decimalType.Precision, decimalType.Scale), NodeKind.Group),
+            5 => (new LogicalTypeInfo(LogicalTypeKind.Decimal, precision, scale), NodeKind.Group),
             6 => (new LogicalTypeInfo(LogicalTypeKind.Date), NodeKind.Group),
             7 => (new LogicalTypeInfo(LogicalTypeKind.Time, Unit: TimeUnit.Millis, IsAdjustedToUtc: true), NodeKind.Group),
             8 => (new LogicalTypeInfo(LogicalTypeKind.Time, Unit: TimeUnit.Micros, IsAdjustedToUtc: true), NodeKind.Group),
@@ -723,7 +734,8 @@ static class PhysicalMetadataThriftReader
             switch (fieldId)
             {
                 case 2:
-                    dataPageOffset = reader.ReadI64AsU64(type);
+                    // The deprecated file_offset; the pages are located by the column metadata.
+                    _ = reader.ReadI64AsU64(type);
                     break;
                 case 3:
                     ReadColumnMetadata(ref reader, type, metadata, ref physicalType, ref compression, ref dataPageOffset,

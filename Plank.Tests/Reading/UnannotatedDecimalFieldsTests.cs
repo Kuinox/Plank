@@ -31,9 +31,11 @@ internal sealed class UnannotatedDecimalFieldsTests
     }
 
     [Test]
-    public void ConvertedDecimalKeepsPrecisionAndScale()
+    [Arguments(false)]
+    [Arguments(true)]
+    public void ConvertedDecimalKeepsPrecisionAndScale(bool scaleFirst)
     {
-        var file = CreateFile(convertedType: 5, scaleFirst: true);
+        var file = CreateFile(convertedType: 5, scaleFirst);
         using var reader = new ParquetReader();
         reader.Reset(new MemoryStream(file, writable: false));
         if (reader.Schema.LeafColumns[0].LogicalType is not LogicalType.Decimal { Precision: 9, Scale: 2 } decimalType)
