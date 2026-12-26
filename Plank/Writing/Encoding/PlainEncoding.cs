@@ -645,7 +645,6 @@ static class PlainEncoding
         var ordered = Vector256.BitwiseAnd(
             Vector256.BitwiseAnd(Vector256.Equals(min0, min0), Vector256.Equals(min1, min1)),
             Vector256.BitwiseAnd(Vector256.Equals(min2, min2), Vector256.Equals(min3, min3)));
-        var signBits = Vector256.BitwiseOr(Vector256.BitwiseOr(min0, min1), Vector256.BitwiseOr(min2, min3));
         min0.StoreUnsafe(ref target);
         min1.StoreUnsafe(ref target, width);
         min2.StoreUnsafe(ref target, width * 2);
@@ -676,8 +675,6 @@ static class PlainEncoding
             ordered = Vector256.BitwiseAnd(ordered, Vector256.BitwiseAnd(
                 Vector256.BitwiseAnd(Vector256.Equals(current0, current0), Vector256.Equals(current1, current1)),
                 Vector256.BitwiseAnd(Vector256.Equals(current2, current2), Vector256.Equals(current3, current3))));
-            signBits = Vector256.BitwiseOr(signBits, Vector256.BitwiseOr(
-                Vector256.BitwiseOr(current0, current1), Vector256.BitwiseOr(current2, current3)));
         }
 
         min0 = Vector256.Min(Vector256.Min(min0, min1), Vector256.Min(min2, min3));
@@ -709,18 +706,13 @@ static class PlainEncoding
                 min = value;
             if (value > max)
                 max = value;
-            if (BitConverter.DoubleToInt64Bits(value) < 0)
-                signBits = Vector256.Create(-0.0d);
         }
 
-        // An all-non-positive page needs the positive-zero half of total zero ordering as well.
-        // It is rare and outside the throughput-oriented path, so reuse the scalar implementation.
-        if (ordered.ExtractMostSignificantBits() != (1u << Vector256<double>.Count) - 1 || max == 0)
+        // A NaN needs counting. It is rare and outside the throughput-oriented path, so reuse the scalar implementation.
+        if (ordered.ExtractMostSignificantBits() != (1u << Vector256<double>.Count) - 1)
             return ColumnStatistics.TryGetDoubleMinMax(destination, out min, out max, out nanCount);
 
         nanCount = 0;
-        if (min == 0)
-            min = signBits.ExtractMostSignificantBits() != 0 ? -0.0d : +0.0d;
         return true;
     }
 

@@ -158,15 +158,106 @@ internal sealed class ColumnStatisticsTests
     }
 
     [Test]
-    public void FloatingPointStatisticsPreserveTheOnlyZeroSign()
+    public void FloatingPointZeroBoundsUseSignedZeroConvention()
     {
         var floatColumn = new Plank.Schema.Column("value", ParquetPhysicalType.Float);
-        AssertFloatStatistics(ColumnStatistics.Create(floatColumn, [-0.0f], 0), int.MinValue, int.MinValue);
-        AssertFloatStatistics(ColumnStatistics.Create(floatColumn, [+0.0f], 0), 0, 0);
+        AssertFloatStatistics(ColumnStatistics.Create(floatColumn, [-0.0f], 0), int.MinValue, 0);
+        AssertFloatStatistics(ColumnStatistics.Create(floatColumn, [+0.0f], 0), int.MinValue, 0);
 
         var doubleColumn = new Plank.Schema.Column("value", ParquetPhysicalType.Double);
-        AssertDoubleStatistics(ColumnStatistics.Create(doubleColumn, [-0.0d], 0), long.MinValue, long.MinValue);
-        AssertDoubleStatistics(ColumnStatistics.Create(doubleColumn, [+0.0d], 0), 0, 0);
+        AssertDoubleStatistics(ColumnStatistics.Create(doubleColumn, [-0.0d], 0), long.MinValue, 0);
+        AssertDoubleStatistics(ColumnStatistics.Create(doubleColumn, [+0.0d], 0), long.MinValue, 0);
+    }
+
+    [Test]
+    [Arguments(EncodingKind.Plain, false)]
+    [Arguments(EncodingKind.Plain, true)]
+    [Arguments(EncodingKind.RleDictionary, false)]
+    [Arguments(EncodingKind.RleDictionary, true)]
+    [Arguments(EncodingKind.ByteStreamSplit, false)]
+    [Arguments(EncodingKind.ByteStreamSplit, true)]
+    public void WrittenZeroBoundsUseSignedZeroConventionAndValuesKeepTheirSign(EncodingKind encoding,
+        bool writePageIndexes)
+    {
+        // 40 values reach the vectorized paths. A single one does not.
+        foreach (var length in new[] { 1, 40 })
+        {
+            // The smallest value is +0.0, then the largest is -0.0.
+            var doubles = Enumerable.Range(0, length).Select(i => (double)i).ToArray();
+            AssertZeroBounds(doubles, ParquetPhysicalType.Double, encoding, writePageIndexes);
+            AssertZeroBounds(doubles.Select(value => -value).ToArray(), ParquetPhysicalType.Double, encoding,
+                writePageIndexes);
+            var floats = doubles.Select(value => (float)value).ToArray();
+            AssertZeroBounds(floats, ParquetPhysicalType.Float, encoding, writePageIndexes);
+            AssertZeroBounds(floats.Select(value => -value).ToArray(), ParquetPhysicalType.Float, encoding,
+                writePageIndexes);
+        }
+    }
+
+    static void AssertZeroBounds<T>(T[] values, ParquetPhysicalType physicalType, EncodingKind encoding,
+        bool writePageIndexes)
+        where T : unmanaged, System.Numerics.IFloatingPointIeee754<T>
+    {
+        AssertZeroBounds<T, T>(values, values, physicalType, ParquetRepetition.Required, encoding, writePageIndexes);
+        AssertZeroBounds(values.Select(value => (T?)value).ToArray(), values, physicalType,
+            ParquetRepetition.Optional, encoding, writePageIndexes);
+        AssertZeroBounds(values.Select(value => (T?)value).Prepend(null).ToArray(), values, physicalType,
+            ParquetRepetition.Optional, encoding, writePageIndexes);
+    }
+
+    static void AssertZeroBounds<TColumn, T>(TColumn[] column, T[] values, ParquetPhysicalType physicalType,
+        ParquetRepetition repetition, EncodingKind encoding, bool writePageIndexes)
+        where T : unmanaged, System.Numerics.IFloatingPointIeee754<T>
+    {
+        var schema = new PlankParquetSchema([
+            Plank.Schema.ColumnDefinition.Leaf("value", physicalType, new ColumnOptions(repetition, [encoding]))
+        ]);
+        using var stream = new MemoryStream();
+        var writer = schema.CreateWriter(stream, new ParquetWriterOptions { WritePageIndexes = writePageIndexes });
+        var serialized = writer.CreateSerializedColumn<TColumn>(schema.LeafColumns[0]);
+        serialized.Serialize(column);
+        writer.StartRowGroup().Write(serialized);
+        writer.CloseFile();
+
+        using var reader = schema.CreateReader(new MemoryStream(stream.ToArray()));
+        var metadata = reader.RowGroups[0].GetColumnMetadata(0);
+        var expectedMin = values.Min();
+        var expectedMax = values.Max();
+        if (T.IsZero(expectedMin))
+            expectedMin = T.NegativeZero;
+        if (T.IsZero(expectedMax))
+            expectedMax = T.Zero;
+        var context = $"{physicalType} {repetition} {encoding}, {column.Length} rows";
+        AssertBits(metadata.Statistics.Minimum, expectedMin, $"Footer minimum of {context}");
+        AssertBits(metadata.Statistics.Maximum, expectedMax, $"Footer maximum of {context}");
+        if (!metadata.Statistics.IsMinimumExact || !metadata.Statistics.IsMaximumExact)
+            throw new InvalidOperationException($"The bounds of {context} are exact.");
+        if (metadata.HasColumnIndex != writePageIndexes)
+            throw new InvalidOperationException("Unexpected column index presence.");
+        using var pages = metadata.OpenPages();
+        var source = writePageIndexes ? "Column index" : "Page header";
+        AssertBits(pages[0].Statistics.Minimum, expectedMin, $"{source} minimum of {context}");
+        AssertBits(pages[0].Statistics.Maximum, expectedMax, $"{source} maximum of {context}");
+
+        var row = 0;
+        foreach (var buffer in reader.RowGroups[0].Column<TColumn>(0))
+            foreach (var value in buffer.Values)
+            {
+                if (value is T present)
+                    AssertBits(MemoryMarshal.AsBytes([present]), (T)(object)column[row]!, $"Value {row} of {context}");
+                row++;
+            }
+        if (row != column.Length)
+            throw new InvalidOperationException($"Expected {column.Length} rows, got {row}.");
+    }
+
+    static void AssertBits<T>(ReadOnlySpan<byte> actual, T expected, string what)
+        where T : unmanaged
+    {
+        var expectedBytes = MemoryMarshal.AsBytes([expected]);
+        if (!actual.SequenceEqual(expectedBytes))
+            throw new InvalidOperationException(
+                $"{what}: expected {Convert.ToHexString(expectedBytes)}, got {Convert.ToHexString(actual)}.");
     }
 
     [Test]
