@@ -147,6 +147,7 @@ static class PhysicalMetadataThriftReader
 
             var node = ReadSchemaNode(ref reader, elementType, ordinal, parentOrdinal);
             schemaNodes[ordinal] = node;
+            metadata.SchemaDepth = Math.Max(metadata.SchemaDepth, depth);
             if (node.PhysicalType.HasValue)
             {
                 var maxRepetitionLevel = 0;

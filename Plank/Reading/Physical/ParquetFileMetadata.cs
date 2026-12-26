@@ -22,6 +22,7 @@ public sealed class ParquetFileMetadata
     internal int FooterByteCount;
     internal int ColumnChunkCount;
     internal int SortingColumnCount;
+    internal int SchemaDepth;
     internal ParquetBuffer KeyValueMetadataBuffer;
     internal int CreatedByOffset;
     internal int CreatedByLength;
@@ -186,6 +187,7 @@ public sealed class ParquetFileMetadata
         FooterOffset = 0;
         FooterLength = 0;
         SchemaNodeCount = 0;
+        SchemaDepth = 0;
         ColumnCount = 0;
         RowGroupCount = 0;
         KeyValueMetadataCount = 0;
