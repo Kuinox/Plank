@@ -531,9 +531,11 @@ static class PhysicalMetadataThriftReader
 
         var rowGroupCount = checked((int)count);
         metadata.RowGroupBuffer = Rent<ParquetRowGroupInfo>(bufferPool, rowGroupCount);
-        metadata.ColumnChunkBuffer = Rent<ParquetColumnChunkInfo>(bufferPool, checked(rowGroupCount * metadata.ColumnCount));
-        metadata.SortingColumnBuffer = Rent<ParquetSortingColumn>(bufferPool,
-            checked(rowGroupCount * metadata.ColumnCount));
+        // Column chunks and sorting columns take at least a byte each, so the footer cannot hold more than its
+        // remaining length whatever the product of the two counts is.
+        var columnCapacity = (int)Math.Min((long)rowGroupCount * metadata.ColumnCount, reader.Remaining);
+        metadata.ColumnChunkBuffer = Rent<ParquetColumnChunkInfo>(bufferPool, columnCapacity);
+        metadata.SortingColumnBuffer = Rent<ParquetSortingColumn>(bufferPool, columnCapacity);
         var rowGroups = metadata.RowGroupStorage;
         for (var ordinal = 0; ordinal < rowGroupCount; ordinal++)
         {
@@ -962,5 +964,10 @@ static class PhysicalMetadataThriftReader
         };
 
     static ParquetBuffer Rent<T>(IParquetBufferPool bufferPool, int count) where T : unmanaged
-        => count == 0 ? default : bufferPool.Rent(checked((uint)(count * Unsafe.SizeOf<T>())));
+    {
+        var byteCount = (long)count * Unsafe.SizeOf<T>();
+        if (byteCount > int.MaxValue)
+            throw new NotSupportedException($"Footer metadata that needs a buffer of {byteCount} bytes is not supported.");
+        return byteCount == 0 ? default : bufferPool.Rent((uint)byteCount);
+    }
 }
