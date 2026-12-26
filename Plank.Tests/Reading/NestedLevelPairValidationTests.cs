@@ -50,10 +50,25 @@ internal sealed class NestedLevelPairValidationTests
         Assert.Throws<CorruptParquetException>(() => ReadLevels(invalid));
     }
 
-    static string ReadLevels(byte[] file)
+    // The value counts agree here, so only the repetition levels show that a row is missing.
+    [Test]
+    [Arguments(ParquetDataPageVersion.V1, false)]
+    [Arguments(ParquetDataPageVersion.V2, false)]
+    [Arguments(ParquetDataPageVersion.V2, true)]
+    public void LevelsWithFewerRowsThanTheRowGroupAreRejected(ParquetDataPageVersion version, bool pruner)
+    {
+        // Rows [1, 2] [3] in a row group of three rows.
+        var file = Write(version, [0, 1, 0], [1, 1, 1], [1, 2, 3], declaredRows: 3);
+        var error = Assert.Throws<CorruptParquetException>(() =>
+            ReadLevels(file, pruner ? static (in ParquetDataPageMetadata _) => true : null));
+        if (!error.Message.Contains("has 2 rows but row group 0 has 3 rows", StringComparison.Ordinal))
+            throw new InvalidOperationException($"Unexpected message: {error.Message}");
+    }
+
+    static string ReadLevels(byte[] file, ParquetPagePruner? pruner = null)
     {
         using var reader = new ParquetReader();
-        reader.Reset(new MemoryStream(file, writable: false));
+        reader.Reset(new MemoryStream(file, writable: false), pruner);
         var repetition = new List<int>();
         var definition = new List<int>();
         var values = new List<int>();
@@ -69,7 +84,7 @@ internal sealed class NestedLevelPairValidationTests
 
     // Writes a one-page list column, then replaces the page's levels and values with the given ones.
     static byte[] Write(ParquetDataPageVersion version, int[] repetition, int[] definition, int[] values,
-        bool optional = false)
+        bool optional = false, int? declaredRows = null)
     {
         var options = new ColumnOptions(encodings: ImmutableArray.Create(EncodingKind.Plain));
         var schema = new ParquetSchema([
@@ -86,7 +101,7 @@ internal sealed class NestedLevelPairValidationTests
         using (var writer = schema.CreateWriter(output, new ParquetWriterOptions
             { Compression = CompressionKind.None, DataPageVersion = version }))
         {
-            var rowCount = repetition.Count(static r => r == 0);
+            var rowCount = declaredRows ?? repetition.Count(static r => r == 0);
             var levelCount = repetition.Length;
             var nullCount = definition.Count(d => d != maxDefinition);
             var page = BuildPage(version, repetition, definition, maxDefinition, values);
