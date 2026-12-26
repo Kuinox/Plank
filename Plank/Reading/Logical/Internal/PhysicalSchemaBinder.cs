@@ -9,10 +9,17 @@ namespace Plank.Reading.Logical.Internal;
 
 static class PhysicalSchemaBinder
 {
+    // Building and projecting the logical schema recurse once per level. A footer spends eight bytes on a level, so
+    // without a limit a small file overflows the stack, which no caller can catch. 500 is also DuckDB's limit.
+    const int MaxSchemaDepth = 500;
+
     internal static ParquetSchema BuildSchema(PhysicalFileMetadata metadata)
     {
         if (metadata.SchemaNodeCount == 0)
             throw new CorruptParquetException("File metadata is missing schema.");
+        if (metadata.SchemaDepth > MaxSchemaDepth)
+            throw new NotSupportedException(
+                $"Parquet schema is nested {metadata.SchemaDepth} levels deep; at most {MaxSchemaDepth} are supported.");
 
         var root = metadata.SchemaNodes[0];
         var definitions = ImmutableArray.CreateBuilder<ColumnDefinition>(root.ChildCount);
