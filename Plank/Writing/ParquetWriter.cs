@@ -718,7 +718,9 @@ public sealed class ParquetWriter : IDisposable
 
     internal static long ValidateImport(Reading.Physical.ParquetFileMetadata metadata, int columnCount)
     {
-        long rowCount = 0;
+        // The footer declares every count and size as an I64, and so must the file that repeats their totals.
+        // Checking after each addition keeps the unsigned sums from wrapping.
+        var rowCount = 0UL;
         for (var rowGroupOrdinal = 0; rowGroupOrdinal < metadata.RowGroupCount; rowGroupOrdinal++)
         {
             var rowGroup = metadata.RowGroups[rowGroupOrdinal];
@@ -728,12 +730,22 @@ public sealed class ParquetWriter : IDisposable
             if (rowGroup.ColumnCount != columnCount)
                 throw new CorruptParquetException(
                     $"Row group {rowGroupOrdinal} has {rowGroup.ColumnCount} columns; expected {columnCount}.");
-            rowCount = checked(rowCount + checked((long)rowGroup.RowCount));
+            rowCount += rowGroup.RowCount;
+            if (rowCount > long.MaxValue)
+                throw new CorruptParquetException("The row groups declare more than Int64.MaxValue rows in total.");
+            var uncompressedSize = 0UL;
             for (var columnOrdinal = 0; columnOrdinal < rowGroup.ColumnCount; columnOrdinal++)
-                ValidateImportChunk(metadata.ColumnChunk(rowGroupOrdinal, columnOrdinal), metadata.FooterOffset);
+            {
+                var chunk = metadata.ColumnChunk(rowGroupOrdinal, columnOrdinal);
+                ValidateImportChunk(chunk, metadata.FooterOffset);
+                uncompressedSize += chunk.TotalUncompressedSize;
+                if (uncompressedSize > long.MaxValue)
+                    throw new CorruptParquetException(
+                        $"The columns of row group {rowGroupOrdinal} declare more than Int64.MaxValue uncompressed bytes in total.");
+            }
         }
 
-        return rowCount;
+        return (long)rowCount;
     }
 
     static void ValidateImportChunk(Reading.Physical.ParquetColumnChunkInfo chunk, ulong footerOffset)
