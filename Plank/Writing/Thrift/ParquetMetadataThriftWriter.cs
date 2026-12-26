@@ -292,7 +292,7 @@ static class ParquetMetadataThriftWriter
 
     internal static void WriteImportedRowGroup(ref BufferWriter destination, ReadOnlySpan<Column> columns,
         ReadOnlySpan<ImmutableArray<string>> columnPaths, ReadOnlySpan<ColumnChunkMetadata> relocatedMetadata,
-        ParquetFileMetadata sourceMetadata, int sourceRowGroupOrdinal, ulong rowCount)
+        ParquetFileMetadata sourceMetadata, int sourceRowGroupOrdinal, ulong rowCount, bool[]? undefinedOrders)
     {
         var writer = new CompactWriter(ref destination);
         var previous = writer.BeginStruct();
@@ -306,7 +306,8 @@ static class ParquetMetadataThriftWriter
             ref readonly var relocated = ref relocatedMetadata[i];
             var source = sourceMetadata.ColumnChunk(sourceRowGroupOrdinal, i);
             var path = columnPaths[i].AsSpan();
-            WriteImportedColumnChunk(ref writer, columns[i], path, relocated, source, sourceMetadata.FooterBytes);
+            WriteImportedColumnChunk(ref writer, columns[i], path, relocated, source, sourceMetadata.FooterBytes,
+                writeBounds: columns[i].PhysicalType != ParquetPhysicalType.Int96 && undefinedOrders?[i] != true);
             totalUncompressedSize = checked(totalUncompressedSize + relocated.TotalUncompressedSize);
             totalCompressedSize = checked(totalCompressedSize + relocated.TotalCompressedSize);
         }
@@ -767,8 +768,88 @@ static class ParquetMetadataThriftWriter
         writer.EndStruct(previousChunk);
     }
 
+    /// <summary>
+    /// Copies an encoded RowGroup, leaving out min_value, max_value, their exactness flags and the ColumnIndex of
+    /// the columns whose order is undefined.
+    /// </summary>
+    internal static void WriteRowGroupWithoutBounds(ref BufferWriter destination, ReadOnlySpan<byte> rowGroup,
+        bool[] undefinedOrders)
+    {
+        scoped var writer = new CompactWriter(ref destination);
+        scoped var reader = new CompactProtocolReader(rowGroup);
+        var previous = writer.BeginStruct();
+        reader.BeginRootStruct();
+        while (reader.TryReadFieldHeader(out var id, out var type, out var inlineBool))
+        {
+            if (id != 1) // RowGroup.columns
+            {
+                CopyField(ref writer, ref reader, rowGroup, id, type, inlineBool);
+                continue;
+            }
+
+            var (count, elementType) = reader.ReadListHeader(type);
+            writer.WriteFieldHeader(id, CompactType.List);
+            writer.WriteListHeader(checked((int)count), CompactType.Struct);
+            for (var i = 0; i < (int)count; i++)
+            {
+                if (undefinedOrders[i])
+                {
+                    reader.BeginStruct(elementType);
+                    CopyStructWithoutBounds(ref writer, ref reader, rowGroup, BoundsOwner.ColumnChunk);
+                    continue;
+                }
+
+                var start = reader.Offset;
+                reader.SkipStruct(elementType);
+                writer.WriteRaw(rowGroup[start..reader.Offset]);
+            }
+        }
+        writer.EndStruct(previous);
+    }
+
+    enum BoundsOwner
+    {
+        ColumnChunk,
+        ColumnMetaData,
+        Statistics
+    }
+
+    static void CopyStructWithoutBounds(ref CompactWriter writer, ref CompactProtocolReader reader,
+        ReadOnlySpan<byte> source, BoundsOwner owner)
+    {
+        var previous = writer.BeginStruct();
+        while (reader.TryReadFieldHeader(out var id, out var type, out var inlineBool))
+            switch (owner, id)
+            {
+                case (BoundsOwner.ColumnChunk, 6 or 7): // column_index_offset, column_index_length
+                case (BoundsOwner.Statistics, >= 5 and <= 8): // max_value, min_value and their exactness flags
+                    reader.Skip(type, inlineBool);
+                    break;
+                case (BoundsOwner.ColumnChunk, 3): // meta_data
+                case (BoundsOwner.ColumnMetaData, 12): // statistics
+                    reader.BeginStruct(type);
+                    writer.WriteFieldHeader(id, CompactType.Struct);
+                    CopyStructWithoutBounds(ref writer, ref reader, source, owner + 1);
+                    break;
+                default:
+                    CopyField(ref writer, ref reader, source, id, type, inlineBool);
+                    break;
+            }
+        writer.EndStruct(previous);
+    }
+
+    static void CopyField(ref CompactWriter writer, ref CompactProtocolReader reader, ReadOnlySpan<byte> source,
+        int id, CompactProtocolType type, bool? inlineBool)
+    {
+        writer.WriteFieldHeader(id, (CompactType)type);
+        var start = reader.Offset;
+        reader.Skip(type, inlineBool);
+        writer.WriteRaw(source[start..reader.Offset]);
+    }
+
     static void WriteImportedColumnChunk(ref CompactWriter writer, Column column, ReadOnlySpan<string> path,
-        in ColumnChunkMetadata relocated, in ParquetColumnChunkInfo source, ReadOnlySpan<byte> sourceFooter)
+        in ColumnChunkMetadata relocated, in ParquetColumnChunkInfo source, ReadOnlySpan<byte> sourceFooter,
+        bool writeBounds)
     {
         var previousChunk = writer.BeginStruct();
         writer.WriteFieldI64(2, GetColumnChunkStartOffset(relocated));
@@ -785,8 +866,7 @@ static class ParquetMetadataThriftWriter
         writer.WriteFieldI64(9, relocated.DataPageOffset);
         if (relocated.HasDictionaryPage)
             writer.WriteFieldI64(11, relocated.DictionaryPageOffset);
-        WriteImportedStatistics(ref writer, source.Statistics, sourceFooter,
-            writeBounds: column.PhysicalType != ParquetPhysicalType.Int96);
+        WriteImportedStatistics(ref writer, source.Statistics, sourceFooter, writeBounds);
         if (relocated.BloomFilterLength > 0)
         {
             writer.WriteFieldI64(14, relocated.BloomFilterOffset);

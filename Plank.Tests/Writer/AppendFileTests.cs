@@ -57,6 +57,56 @@ internal sealed class AppendFileTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public void AppendingDropsRetainedBoundsWithoutColumnOrders(bool ordered)
+    {
+        // Written by parquet-rs with min_value/max_value and a ColumnIndex, but no column_orders.
+        var input = ParquetTestingCorpus.ReadAllBytes("data/data_index_bloom_encoding_with_length.parquet");
+        using var discovery = new Plank.Reading.Logical.ParquetReader();
+        discovery.Reset(new MemoryStream(input));
+        var schema = discovery.Schema;
+        if (ordered)
+        {
+            using var written = new MemoryStream();
+            using var writer = schema.CreateWriter(written);
+            Append(writer);
+            input = written.ToArray();
+        }
+
+        using var stream = new MemoryStream();
+        stream.Write(input);
+        stream.Position = 0;
+        using (var appender = schema.CreateAppender(stream))
+            Append(appender);
+
+        using var sourceReader = new ParquetFileReader();
+        sourceReader.Reset(new MemoryStream(input));
+        using var reader = new ParquetFileReader();
+        reader.Reset(new MemoryStream(stream.ToArray()));
+        var original = sourceReader.Metadata.ColumnChunk(0, 0);
+        var retained = reader.Metadata.ColumnChunk(0, 0);
+        var appended = reader.Metadata.ColumnChunk(1, 0);
+        if (retained.Statistics.HasMinimum != ordered || retained.Statistics.HasMaximum != ordered ||
+            retained.ColumnIndexLength != 0 != ordered)
+            throw new InvalidOperationException("Only bounds with a declared order may be kept under TYPE_ORDER.");
+        if (retained.OffsetIndexOffset != original.OffsetIndexOffset || retained.ValueCount != original.ValueCount ||
+            retained.BloomFilterOffset != original.BloomFilterOffset ||
+            retained.TotalCompressedSize != original.TotalCompressedSize)
+            throw new InvalidOperationException("The retained row group lost metadata unrelated to its bounds.");
+        if (!appended.Statistics.HasMinimum || appended.ColumnIndexLength == 0)
+            throw new InvalidOperationException("The appended row group should have its own bounds.");
+
+        void Append(ParquetWriter writer)
+        {
+            var column = writer.CreateSerializedColumn<byte[]>(schema.LeafColumns[0]);
+            column.Serialize(["a"u8.ToArray(), "b"u8.ToArray()]);
+            writer.StartRowGroup().Write(column);
+            writer.CloseFile();
+        }
+    }
+
+    [Test]
     [Arguments(false, 0)]
     [Arguments(true, 0)]
     [Arguments(false, 1)]
