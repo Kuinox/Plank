@@ -271,32 +271,29 @@ static class PhysicalSchemaBinder
         ParquetSchema requestedSchema, Span<int> projectedOrdinals, IParquetBufferPool bufferPool)
     {
         var requestedColumns = requestedSchema.Columns;
-        for (var requestedOrdinal = 0; requestedOrdinal < requestedColumns.Length; requestedOrdinal++)
+        var fileColumns = new LeafPathLookup(fileSchema.LeafPaths, bufferPool);
+        try
         {
-            var requested = requestedColumns[requestedOrdinal];
-            var requestedPath = requestedSchema.LeafPaths[requestedOrdinal];
-            var match = FindPhysicalColumn(metadata, requestedPath, requested.Name, bufferPool);
+            for (var requestedOrdinal = 0; requestedOrdinal < requestedColumns.Length; requestedOrdinal++)
+            {
+                var requested = requestedColumns[requestedOrdinal];
+                var match = fileColumns.Find(requestedSchema.LeafPaths[requestedOrdinal]);
+                if (match == LeafPathLookup.Duplicate)
+                    throw new CorruptParquetException($"File schema contains duplicate column path '{requested.Name}'.");
+                if (match == LeafPathLookup.NotFound)
+                    throw new InvalidOperationException(
+                        $"Requested schema column '{requested.Name}' is not present in the file schema.");
 
-            if (match < 0)
-                for (var fileOrdinal = 0; fileOrdinal < fileSchema.Columns.Length; fileOrdinal++)
-                {
-                    if (!PathEquals(fileSchema.LeafPaths[fileOrdinal], requestedPath))
-                        continue;
-                    if (match >= 0)
-                        throw new CorruptParquetException(
-                            $"File schema contains duplicate column path '{requested.Name}'.");
-                    match = fileOrdinal;
-                }
-
-            if (match < 0)
-                throw new InvalidOperationException(
-                    $"Requested schema column '{requested.Name}' is not present in the file schema.");
-
-            var physicalType = metadata.ColumnSchema(match).PhysicalType;
-            if (requested.PhysicalType != physicalType)
-                throw new InvalidOperationException(
-                    $"Requested schema column '{requested.Name}' has physical type {requested.PhysicalType}, but file schema has {physicalType}.");
-            projectedOrdinals[requestedOrdinal] = match;
+                var physicalType = metadata.ColumnSchema(match).PhysicalType;
+                if (requested.PhysicalType != physicalType)
+                    throw new InvalidOperationException(
+                        $"Requested schema column '{requested.Name}' has physical type {requested.PhysicalType}, but file schema has {physicalType}.");
+                projectedOrdinals[requestedOrdinal] = match;
+            }
+        }
+        finally
+        {
+            fileColumns.Dispose();
         }
     }
 
@@ -342,73 +339,6 @@ static class PhysicalSchemaBinder
         => node.LogicalType.HasCrs
             ? Encoding.UTF8.GetString(metadata.SchemaNodeLogicalTypeCrsUtf8(node.Ordinal))
             : null;
-
-    static int FindPhysicalColumn(PhysicalFileMetadata metadata, ImmutableArray<string> path, string name,
-        IParquetBufferPool bufferPool)
-    {
-        // Every candidate is compared with the same requested path, including when checking for duplicates.
-        // Encode each segment once and keep its boundary so dots inside column names remain unambiguous.
-        var byteCount = 0;
-        foreach (var segment in path)
-            byteCount = checked(byteCount + Encoding.UTF8.GetByteCount(segment));
-
-        ParquetBuffer rentedBytes = default;
-        ParquetBuffer rentedEnds = default;
-        try
-        {
-            Span<byte> bytes = byteCount <= 1024 ? stackalloc byte[byteCount]
-                : (rentedBytes = bufferPool.Rent((uint)byteCount)).Span[..byteCount];
-            Span<int> ends = path.Length <= 64 ? stackalloc int[path.Length]
-                : ParquetBuffer.AsSpan<int>(rentedEnds = bufferPool.Rent(checked((uint)path.Length * sizeof(int))),
-                    path.Length);
-            var end = 0;
-            for (var i = 0; i < path.Length; i++)
-            {
-                end += Encoding.UTF8.GetBytes(path[i], bytes[end..]);
-                ends[i] = end;
-            }
-
-            var match = -1;
-            for (var i = 0; i < metadata.ColumnCount; i++)
-            {
-                var column = metadata.ColumnSchema(i);
-                if (column.PathSegmentCount != path.Length)
-                    continue;
-
-                var start = 0;
-                var segment = 0;
-                for (; segment < ends.Length; segment++)
-                {
-                    end = ends[segment];
-                    if (!metadata.ColumnPathSegmentUtf8(column.Ordinal, segment).SequenceEqual(bytes[start..end]))
-                        break;
-                    start = end;
-                }
-
-                if (segment != ends.Length)
-                    continue;
-                if (match >= 0)
-                    throw new CorruptParquetException($"File schema contains duplicate column path '{name}'.");
-                match = i;
-            }
-            return match;
-        }
-        finally
-        {
-            rentedEnds.Dispose();
-            rentedBytes.Dispose();
-        }
-    }
-
-    static bool PathEquals(ImmutableArray<string> left, ImmutableArray<string> right)
-    {
-        if (left.Length != right.Length)
-            return false;
-        for (var i = 0; i < left.Length; i++)
-            if (!string.Equals(left[i], right[i], StringComparison.Ordinal))
-                return false;
-        return true;
-    }
 
     static EncodingKind[] ReuseEncodings(EncodingKind[]? previous, ParquetColumnChunkInfo chunk)
     {
