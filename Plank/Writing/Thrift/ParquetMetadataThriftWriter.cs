@@ -15,6 +15,10 @@ static class ParquetMetadataThriftWriter
 {
     static readonly TextEncoding _utf8 = new UTF8Encoding(false, true);
 
+    // Arrow refuses a page header above 16 MiB. Bounds that cannot be shortened are left out of the page header
+    // when they take more than half of that; the footer and the column index still have them.
+    const int MaxPageHeaderBoundsLength = 8 * 1024 * 1024;
+
     internal static void WriteDataPageHeaderV2(ref BufferWriter destination, uint rowCount, uint valueCount, uint nullCount,
         uint repetitionLevelsByteLength, uint definitionLevelsByteLength, EncodingKind encoding, int uncompressedPageSize,
         int compressedPageSize, bool isCompressed, in ColumnStatistics statistics, uint? crc,
@@ -37,7 +41,7 @@ static class ParquetMetadataThriftWriter
         writer.WriteFieldI32(5, checked((int)definitionLevelsByteLength));
         writer.WriteFieldI32(6, checked((int)repetitionLevelsByteLength));
         writer.WriteFieldBool(7, isCompressed);
-        WriteStatistics(ref writer, 8, statistics, column);
+        WriteStatistics(ref writer, 8, statistics, column, MaxPageHeaderBoundsLength);
         writer.EndStruct(previousData);
 
         writer.EndStruct(previous);
@@ -61,7 +65,7 @@ static class ParquetMetadataThriftWriter
         writer.WriteFieldI32(2, GetEncoding(encoding));
         writer.WriteFieldI32(3, GetEncoding(EncodingKind.Rle));
         writer.WriteFieldI32(4, GetEncoding(EncodingKind.Rle));
-        WriteStatistics(ref writer, 5, statistics, column);
+        WriteStatistics(ref writer, 5, statistics, column, MaxPageHeaderBoundsLength);
         writer.EndStruct(previousData);
 
         writer.EndStruct(previous);
@@ -820,7 +824,8 @@ static class ParquetMetadataThriftWriter
     internal static bool CanTruncateBinaryBounds(Column? column)
         => column?.PhysicalType == ParquetPhysicalType.ByteArray && column.LogicalType is not LogicalType.Decimal;
 
-    static void WriteStatistics(ref CompactWriter writer, int fieldId, in ColumnStatistics statistics, Column? column)
+    static void WriteStatistics(ref CompactWriter writer, int fieldId, in ColumnStatistics statistics, Column? column,
+        int maxBoundsLength = int.MaxValue)
     {
         if (!statistics.HasStatistics)
             return;
@@ -834,7 +839,13 @@ static class ParquetMetadataThriftWriter
             ColumnStatistics.ColumnStatisticsValueKind.Binary => column?.LogicalType is LogicalType.Decimal,
             _ => true
         };
-        if (writeLegacyMinMax)
+        var writeBounds = true;
+        if (statistics.ValueKind == ColumnStatistics.ColumnStatisticsValueKind.Binary && !CanTruncateBinaryBounds(column))
+        {
+            var length = (long)statistics.GetMinValue().Length + statistics.GetMaxValue().Length;
+            writeBounds = (writeLegacyMinMax ? 2 * length : length) <= maxBoundsLength;
+        }
+        if (writeLegacyMinMax && writeBounds)
         {
             WriteStatisticsValue(ref writer, 1, statistics, writeMax: true);
             WriteStatisticsValue(ref writer, 2, statistics, writeMax: false);
@@ -847,12 +858,15 @@ static class ParquetMetadataThriftWriter
             Span<byte> scratch = stackalloc byte[ColumnStatistics.MaxBinaryBoundLength];
             statistics.GetTruncatedBinaryBounds(scratch, column?.LogicalType is LogicalType.String,
                 out var min, out var max, out var minExact, out var maxExact);
-            writer.WriteFieldBinary(5, max);
-            writer.WriteFieldBinary(6, min);
-            writer.WriteFieldBool(7, maxExact);
-            writer.WriteFieldBool(8, minExact);
+            if ((long)min.Length + max.Length <= maxBoundsLength)
+            {
+                writer.WriteFieldBinary(5, max);
+                writer.WriteFieldBinary(6, min);
+                writer.WriteFieldBool(7, maxExact);
+                writer.WriteFieldBool(8, minExact);
+            }
         }
-        else if (statistics.ValueKind != ColumnStatistics.ColumnStatisticsValueKind.None)
+        else if (writeBounds && statistics.ValueKind != ColumnStatistics.ColumnStatisticsValueKind.None)
         {
             WriteStatisticsValue(ref writer, 5, statistics, writeMax: true);
             WriteStatisticsValue(ref writer, 6, statistics, writeMax: false);

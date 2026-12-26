@@ -140,6 +140,32 @@ internal sealed class BinaryStatisticsTruncationTests
             throw new InvalidOperationException("Expected the prefix before the 0xFF run with its last byte incremented.");
     }
 
+    [Test]
+    [Arguments(false, 9_000_000, true)]
+    [Arguments(false, 8_000_000, false)]
+    [Arguments(true, 4_500_000, true)]
+    [Arguments(true, 4_000_000, false)]
+    public void PageHeadersLeaveOutBoundsTooLargeForArrow(bool fixedLength, int length, bool omitted)
+    {
+        // Neither maximum can be shortened: all 0xFF, and a FIXED_LEN_BYTE_ARRAY bound must keep its width.
+        var value = Repeat(0xFF, length);
+        var schema = new ParquetSchema([fixedLength
+            ? ColumnDefinition.RequiredLeaf("value", ParquetPhysicalType.FixedLenByteArray, new ColumnOptions(typeLength: (uint)length))
+            : ColumnDefinition.RequiredLeaf("value", ParquetPhysicalType.ByteArray)]);
+        var file = Write([value], schema);
+
+        using var reader = schema.CreateReader(new MemoryStream(file, writable: false));
+        var metadata = reader.RowGroups[0].GetColumnMetadata(0);
+        if (!metadata.Statistics.Maximum.SequenceEqual(value))
+            throw new InvalidOperationException("The footer must keep the maximum.");
+        var header = Plank.Reading.PageHeaderReader.Read(file.AsSpan(4));
+        if (header.Statistics.HasMaximum == omitted || header.Statistics.HasMinimum == omitted)
+            throw new InvalidOperationException(
+                $"The page header takes {header.HeaderLength} bytes; bounds omitted: {!header.Statistics.HasMaximum}.");
+        if (!header.Statistics.HasNullCount)
+            throw new InvalidOperationException("The page header must keep the null count.");
+    }
+
     static void AssertBounded(Plank.Reading.Logical.ParquetStatistics statistics, byte[] trueMin, byte[] trueMax)
     {
         if (statistics.Minimum.SequenceCompareTo(trueMin) > 0)
