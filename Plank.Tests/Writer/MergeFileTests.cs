@@ -92,6 +92,57 @@ internal sealed class MergeFileTests
     }
 
     [Test]
+    public void PreservesNanCountForImportedRowGroups()
+    {
+        var schema = new ParquetSchema([ColumnDefinition.RequiredLeaf("value", ParquetPhysicalType.Double)]);
+        using var written = new MemoryStream();
+        using (var writer = schema.CreateWriter(written))
+        {
+            var column = writer.CreateSerializedColumn<double>(schema.LeafColumns[0]);
+            column.Serialize([1, double.NaN, 2, double.NaN]);
+            writer.StartRowGroup().Write(column);
+            writer.CloseFile();
+        }
+
+        var sourceBytes = written.ToArray();
+        using var destination = new MemoryParquetSource();
+        using var source = new MemoryReadSource(sourceBytes);
+        schema.CreateMerger(source, destination).CloseFile();
+
+        if (ReadFirstChunkNanCount(sourceBytes) != 2)
+            throw new InvalidOperationException("The source file should have a nan_count of 2.");
+        if (ReadFirstChunkNanCount(destination.ToArray()) is var merged && merged != 2)
+            throw new InvalidOperationException(
+                $"The merged nan_count should be 2, got {merged?.ToString() ?? "none"}.");
+    }
+
+    static long? ReadFirstChunkNanCount(byte[] file)
+    {
+        using var reader = new ParquetFileReader();
+        reader.Reset(new MemoryStream(file, writable: false));
+        var footer = new CompactProtocolReader(reader.Metadata.FooterBytes);
+        footer.BeginRootStruct();
+        // FileMetaData.row_groups[0].columns[0].meta_data.statistics.nan_count
+        ReadOnlySpan<int> path = [4, 1, 3, 12, 9];
+        while (footer.TryReadFieldHeader(out var id, out var type, out var inlineBool))
+        {
+            if (id != path[0])
+            {
+                footer.Skip(type, inlineBool);
+                continue;
+            }
+
+            path = path[1..];
+            if (path.IsEmpty)
+                return footer.ReadI64(type);
+            if (type == CompactProtocolType.List)
+                footer.ReadListHeader(type);
+            footer.BeginRootStruct();
+        }
+        return null;
+    }
+
+    [Test]
     public async Task PreservesSortingColumnsForEachImportedRowGroup()
     {
         var schema = new ParquetSchema([
