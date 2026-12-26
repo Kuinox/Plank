@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Plank.Reading;
 using Plank.Reading.Physical;
 using Plank.Schema;
@@ -9,6 +10,12 @@ internal sealed class MergeSafetyTests
 {
     // PyArrow 26 file (hunt/codec-isa/harness/legacystats.py): required uint32 "v" = [1, 5, 2147483648, 3000000000], string "s" = [a, b, é, z].
     const string ModernFile = "UEFSMRUAFSAVICwVCBUAFQYVBhw2ACgEAF7QshgEAQAAABERAAAAAQAAAAUAAAAAAACAAF7QshUAFSoVKiwVCBUAFQYVBhw2ACgCw6kYAWEREQAAAAEAAABhAQAAAGICAAAAw6kBAAAAehUEGTw1ABgGc2NoZW1hFQQAFQIlABgBdiUaTKwTIBIAAAAVDCUAGAFzJQBMHAAAABYIGRwZLCYAHBUCGSUGABkYAXYVABYIFmYWZiYIPDYAKAQAXtCyGAQBAAAAEREAGRwVABUAFQIAAAAmABwVDBklBgAZGAFzFQAWCBZmFmYmbjw2ACgCw6kYAWEREQAZHBUAFQAVAgA8FgoZBhkGAAAAFswBFggmCBbMAQAZHBgMQVJST1c6c2NoZW1hGOABLy8vLy82QUFBQUFRQUFBQUFBQUtBQXdBQmdBRkFBZ0FDZ0FBQUFBQkJBQU1BQUFBQ0FBSUFBQUFCQUFJQUFBQUJBQUFBQUlBQUFCQUFBQUFCQUFBQU5qLy8vOEFBQUFGRUFBQUFCZ0FBQUFFQUFBQUFBQUFBQUVBQUFCekFBQUFCQUFFQUFRQUFBQVFBQlFBQ0FBQUFBY0FEQUFBQUJBQUVBQUFBQUFBQUFJUUFBQUFHQUFBQUFRQUFBQUFBQUFBQVFBQUFIWUFCZ0FJQUFRQUJnQUFBQ0FBQUFBQUFBQUEAGCBwYXJxdWV0LWNwcC1hcnJvdyB2ZXJzaW9uIDI2LjAuMRksHAAAHAAAAMsBAABQQVIx";
+
+    // Required int32 "a" and "b" = [1, 2]; each column chunk declares a total_uncompressed_size of Int64.MaxValue.
+    const string HugeSizesFile = "UEFSMRUAFRAVECwVBBUAFQYVBgAAAQAAAAIAAAAVABUQFRAsFQQVABUGFQYAAAEAAAACAAAAFQIZPEgBchUEABUCJQAYAWEAFQIlABgBYgAWBBkcGSwmABwVAhklAAYZGAFhFQAWBBb+//////////8BFjImCAAAJgAcFQIZJQAGGRgBYhUAFgQW/v//////////ARYyJjoAABbIARYEAABrAAAAUEFSMQ==";
+
+    // Required int32 "a" in two row groups of one page = [1, 2]; both declare Int64.MaxValue rows and values.
+    const string HugeRowCountsFile = "UEFSMRUAFRAVECwVBBUAFQYVBgAAAQAAAAIAAAAVABUQFRAsFQQVABUGFQYAAAEAAAACAAAAFQIZLEgBchUCABUCJQAYAWEAFgQZLBkcJgAcFQIZJQAGGRgBYRUAFv7//////////wEWMhYyJggAABbIARb+//////////8BABkcJgAcFQIZJQAGGRgBYRUAFv7//////////wEWMhYyJjoAABbIARb+//////////8BAAB9AAAAUEFSMQ==";
 
     static readonly ParquetSchema Schema = new([
         ColumnDefinition.RequiredLeaf("v", ParquetPhysicalType.Int32, logicalType: new LogicalType.Int(32, false)),
@@ -49,6 +56,28 @@ internal sealed class MergeSafetyTests
         merger.AppendFile(new MemoryReadSource(original));
         merger.CloseFile();
         await Assert.That(ReadRowGroupRowCounts(destination.ToArray())).IsEquivalentTo([4UL, 4UL]);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task TotalsBeyondInt64AreCorrupt(bool rowCounts)
+    {
+        var source = Convert.FromBase64String(rowCounts ? HugeRowCountsFile : HugeSizesFile);
+        var schema = new ParquetSchema(new[] { "a", "b" }.Take(rowCounts ? 1 : 2)
+            .Select(name => ColumnDefinition.RequiredLeaf(name, ParquetPhysicalType.Int32)).ToImmutableArray());
+        using var empty = new MemoryStream();
+        schema.CreateWriter(empty).CloseFile();
+        var original = empty.ToArray();
+
+        using var destination = new MemorySource(original);
+        var merger = schema.CreateMerger(destination);
+        Assert.Throws<CorruptParquetException>(() => merger.AppendFile(new MemoryReadSource(source)));
+        await Assert.That(destination.ToArray().AsSpan().SequenceEqual(original)).IsTrue();
+
+        using var appended = new MemorySource(source);
+        Assert.Throws<CorruptParquetException>(() => schema.CreateAppender(appended, appended));
+        await Assert.That(appended.ToArray().AsSpan().SequenceEqual(source)).IsTrue();
     }
 
     static ulong[] ReadRowGroupRowCounts(byte[] bytes)
