@@ -245,8 +245,6 @@ static class PhysicalMetadataThriftReader
         }
 
         required.Validate(ParquetRequiredFields.SchemaElement);
-        if (nameLength == 0 && parentOrdinal >= 0)
-            throw new CorruptParquetException("Schema node is missing its name.");
         if (!hasLogicalType)
             (logicalType, annotation) = ReadConvertedType(convertedType, logicalType);
 
