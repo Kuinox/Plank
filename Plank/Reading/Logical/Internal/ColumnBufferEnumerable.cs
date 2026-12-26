@@ -99,6 +99,18 @@ readonly struct ColumnBufferEnumerable<T>
 
         internal ColumnBuffer<T> Current { get; private set; }
 
+        bool ReadPlainBatch()
+        {
+            var header = _cursor.CurrentHeader;
+            if (header.ValueCount > _rowCount)
+                throw new CorruptParquetException(
+                    $"Page value count ({header.ValueCount}) exceeds row group row count ({_rowCount}).");
+            var length = Math.Min(_cursor.RemainingPlainBytes, ColumnChunkReader.DecodeBatchSizeBytes);
+            _cursor.ReadPlainBatch(_buffers.GetValues<byte>(length, _bufferPool));
+            Current = _buffers.CreateNativeBuffer(length / System.Runtime.CompilerServices.Unsafe.SizeOf<T>());
+            return true;
+        }
+
         internal bool MoveNext()
         {
             if (!_openedCursor)
@@ -111,8 +123,12 @@ readonly struct ColumnBufferEnumerable<T>
                         _definition, _rowCount);
                     _cursor = _physicalReader.OpenPages(_rowGroupOrdinal, _columnOrdinal, _pageMetadata, _pruner);
                 }
+                _cursor.EnableDirectPlainReads(ColumnChunkReader.DirectPlainWidth<T>(_column));
                 _openedCursor = true;
             }
+
+            if (_cursor.RemainingPlainBytes != 0)
+                return ReadPlainBatch();
 
             if (_encodedPage.Active)
             {
@@ -132,6 +148,8 @@ readonly struct ColumnBufferEnumerable<T>
 
             while (_cursor.MoveNext())
             {
+                if (_cursor.RemainingPlainBytes != 0)
+                    return ReadPlainBatch();
                 if (_cursor.CurrentHeader.Type == PageHeaderType.IndexPage)
                     continue;
 

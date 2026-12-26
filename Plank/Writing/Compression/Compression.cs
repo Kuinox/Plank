@@ -12,9 +12,7 @@ static class Compression
         {
             case CompressionKind.None:
             {
-                var destinationSpan = destination.GetSpan(source.WrittenLength);
-                source.CopyTo(destinationSpan);
-                destination.Advance(source.WrittenLength);
+                destination.CopyFrom(ref source);
                 return;
             }
             case CompressionKind.Snappy:

@@ -724,16 +724,103 @@ static class PlainEncoding
         return true;
     }
 
-    static void WriteByteArrayValues<T>(Column column, ReadOnlySpan<T> values, ref BufferWriter writer)
+    // Cache the current segment across short values. Only boundary crossings go through Write,
+    // which also handles a single value larger than an entire segment.
+    ref struct BinaryBlocks
+    {
+        Span<byte> _remaining;
+        int _pending;
+
+        internal void Append(ReadOnlySpan<byte> payload, bool prefixed, ref BufferWriter writer)
+        {
+            if (_remaining.IsEmpty)
+                _remaining = writer.GetSpan();
+            var prefixBytes = prefixed ? sizeof(int) : 0;
+            if (payload.Length > _remaining.Length - prefixBytes)
+            {
+                Flush(ref writer);
+                if (prefixed)
+                {
+                    Span<byte> prefix = stackalloc byte[sizeof(int)];
+                    BinaryPrimitives.WriteInt32LittleEndian(prefix, payload.Length);
+                    writer.Write(prefix);
+                }
+                writer.Write(payload);
+                return;
+            }
+            if (prefixed)
+                BinaryPrimitives.WriteInt32LittleEndian(_remaining, payload.Length);
+            payload.CopyTo(_remaining[prefixBytes..]);
+            var count = prefixBytes + payload.Length;
+            _pending += count;
+            _remaining = _remaining[count..];
+            if (_remaining.IsEmpty)
+                Flush(ref writer);
+        }
+
+        internal void Flush(ref BufferWriter writer)
+        {
+            if (_pending > 0)
+                writer.Advance(_pending);
+            this = default;
+        }
+    }
+
+    // A PLAIN binary value (even its length prefix) may cross storage blocks, never Parquet pages.
+    internal static void WriteBinaryBlocks<T>(Column column, ReadOnlySpan<T> values, ref BufferWriter writer)
+        where T : notnull
+    {
+        var width = column.PhysicalType == ParquetPhysicalType.FixedLenByteArray
+            ? EncodingPrimitives.GetFixedLength(column) : 0;
+        if (typeof(T) == typeof(byte[]))
+            WritePayloadBlocks<byte[], RequiredByteArrayRow>(column,
+                Unsafe.As<ReadOnlySpan<T>, ReadOnlySpan<byte[]>>(ref values), width, ref writer);
+        else if (typeof(T) == typeof(ReadOnlyMemory<byte>))
+            WritePayloadBlocks<ReadOnlyMemory<byte>, RequiredMemoryRow>(column,
+                Unsafe.As<ReadOnlySpan<T>, ReadOnlySpan<ReadOnlyMemory<byte>>>(ref values), width, ref writer);
+        else
+        {
+            // Guid and decimal use the existing endian/conversion kernels on bounded slices.
+            var batch = Math.Max(1, writer.ChunkSizeBytes / (width == 0 ? sizeof(int) + 16 : width));
+            while (!values.IsEmpty)
+            {
+                var count = Math.Min(batch, values.Length);
+                WriteValues(column, values[..count], ref writer);
+                values = values[count..];
+            }
+        }
+    }
+
+    static void WritePayloadBlocks<TRow, TAccess>(Column column, ReadOnlySpan<TRow> values,
+        int width, ref BufferWriter writer) where TAccess : IByteArrayRow<TRow>
+    {
+        var blocks = new BinaryBlocks();
+        foreach (ref readonly var value in values)
+        {
+            if (!ByteArrayRows.TryGetPayload<TRow, TAccess>(column, in value, out var payload))
+                continue;
+            if (width != 0 && payload.Length != width)
+                throw new InvalidOperationException($"Column '{column.Name}' expects {width}-byte values.");
+            blocks.Append(payload, width == 0, ref writer);
+        }
+        blocks.Flush(ref writer);
+    }
+
+    internal static void WriteByteArrayValues<T>(Column column, ReadOnlySpan<T> values, ref BufferWriter writer,
+        int knownPayloadBytes = -1)
         where T : notnull
     {
         if (typeof(T) == typeof(decimal))
         {
             var decimalValues = Unsafe.As<ReadOnlySpan<T>, ReadOnlySpan<decimal>>(ref values);
-            var byteCount = 0;
-            for (var i = 0; i < decimalValues.Length; i++)
-                byteCount = checked(byteCount + sizeof(int) +
-                    ParquetDecimalConverter.GetByteCount(decimalValues[i], column));
+            var byteCount = knownPayloadBytes;
+            if (byteCount < 0)
+            {
+                byteCount = 0;
+                for (var i = 0; i < decimalValues.Length; i++)
+                    byteCount = checked(byteCount + sizeof(int) +
+                        ParquetDecimalConverter.GetByteCount(decimalValues[i], column));
+            }
             if (byteCount == 0)
                 return;
 
@@ -754,14 +841,14 @@ static class PlainEncoding
         if (typeof(T) == typeof(byte[]))
         {
             WriteRequiredByteArrayPayloads(column,
-                Unsafe.As<ReadOnlySpan<T>, ReadOnlySpan<byte[]>>(ref values), ref writer);
+                Unsafe.As<ReadOnlySpan<T>, ReadOnlySpan<byte[]>>(ref values), knownPayloadBytes, ref writer);
             return;
         }
 
         if (typeof(T) == typeof(ReadOnlyMemory<byte>))
         {
             WriteLengthPrefixedPayloads<ReadOnlyMemory<byte>, RequiredMemoryRow>(column,
-                Unsafe.As<ReadOnlySpan<T>, ReadOnlySpan<ReadOnlyMemory<byte>>>(ref values), -1, ref writer);
+                Unsafe.As<ReadOnlySpan<T>, ReadOnlySpan<ReadOnlyMemory<byte>>>(ref values), knownPayloadBytes, ref writer);
             return;
         }
 
@@ -772,14 +859,17 @@ static class PlainEncoding
     // Required byte[] is a shared-generic reference-type instantiation. Keeping its hot loop
     // concrete lets the JIT eliminate the row-shape dispatch and recover the pre-unification path.
     static void WriteRequiredByteArrayPayloads(Column column, ReadOnlySpan<byte[]> values,
-        ref BufferWriter writer)
+        int byteCount, ref BufferWriter writer)
     {
-        var byteCount = 0;
-        for (var i = 0; i < values.Length; i++)
+        if (byteCount < 0)
         {
-            var value = values[i] ?? throw new InvalidOperationException(
-                $"Column '{column.Name}' does not support null values.");
-            byteCount = checked(byteCount + sizeof(int) + value.Length);
+            byteCount = 0;
+            for (var i = 0; i < values.Length; i++)
+            {
+                var value = values[i] ?? throw new InvalidOperationException(
+                    $"Column '{column.Name}' does not support null values.");
+                byteCount = checked(byteCount + sizeof(int) + value.Length);
+            }
         }
 
         if (byteCount == 0)
@@ -804,7 +894,7 @@ static class PlainEncoding
     /// returns how many rows that was.
     /// </summary>
     /// <remarks>
-    /// The caller reserves the page budget instead of an exact byte count, so a single pass can read
+    /// The writer fills storage blocks on demand, so a single pass can read
     /// each value's length once, decide whether the value still fits, and copy it. The row that
     /// overflows the budget is left for the next page. A first row larger than the whole budget still
     /// gets written, on a page of its own, which is the rule the split sizing pass used.
@@ -818,10 +908,7 @@ static class PlainEncoding
         int targetPageBytes, ref BufferWriter writer, ref PlainBinaryMinMax minMax,
         out int pageMinIndex, out int pageMaxIndex)
     {
-        var first = values[startIndex];
-        if (first is null)
-            ByteArrayRows.ThrowNullValue(column);
-        var destination = writer.GetSpan(Math.Max(targetPageBytes, checked(sizeof(int) + first!.Length)));
+        var blocks = new BinaryBlocks();
         byte[]? pageMin = null;
         byte[]? pageMax = null;
         pageMinIndex = -1;
@@ -841,10 +928,8 @@ static class PlainEncoding
             if (rowCount > 0 && rowBytes > targetPageBytes - offset)
                 break;
 
-            BinaryPrimitives.WriteInt32LittleEndian(destination[offset..], value.Length);
-            offset += sizeof(int);
-            value.CopyTo(destination[offset..]);
-            offset += value.Length;
+            blocks.Append(value, true, ref writer);
+            offset += rowBytes;
 
             // A pairwise tournament needs three comparisons for two values instead of comparing
             // both values independently with both extrema. Only the lower value is compared with
@@ -900,7 +985,7 @@ static class PlainEncoding
             }
         }
 
-        writer.Advance(offset);
+        blocks.Flush(ref writer);
         if (pendingValue is not null)
         {
             if (pageMin is null)
@@ -954,8 +1039,7 @@ static class PlainEncoding
     internal static int WriteRequiredMemoryPage(ReadOnlySpan<ReadOnlyMemory<byte>> values, int startIndex,
         int targetPageBytes, ref BufferWriter writer, ref PlainBinaryMinMax minMax)
     {
-        var destination = writer.GetSpan(
-            Math.Max(targetPageBytes, checked(sizeof(int) + values[startIndex].Length)));
+        var blocks = new BinaryBlocks();
         var found = minMax.Found;
         var minIndex = found ? minMax.MinIndex : 0;
         var maxIndex = found ? minMax.MaxIndex : 0;
@@ -971,10 +1055,8 @@ static class PlainEncoding
             if (rowCount > 0 && rowBytes > targetPageBytes - offset)
                 break;
 
-            BinaryPrimitives.WriteInt32LittleEndian(destination[offset..], value.Length);
-            offset += sizeof(int);
-            value.CopyTo(destination[offset..]);
-            offset += value.Length;
+            blocks.Append(value, true, ref writer);
+            offset += rowBytes;
 
             if (!found)
             {
@@ -996,7 +1078,7 @@ static class PlainEncoding
             }
         }
 
-        writer.Advance(offset);
+        blocks.Flush(ref writer);
         if (found)
             minMax = new PlainBinaryMinMax { Found = true, MinIndex = minIndex, MaxIndex = maxIndex };
         return rowCount;
@@ -1048,6 +1130,17 @@ static class PlainEncoding
         int knownPayloadBytes, ref BufferWriter writer)
         where TRowAccess : IByteArrayRow<TRow>
     {
+        if (knownPayloadBytes > writer.ChunkSizeBytes)
+        {
+            var width = column.PhysicalType switch
+            {
+                ParquetPhysicalType.FixedLenByteArray => EncodingPrimitives.GetFixedLength(column),
+                ParquetPhysicalType.Int96 => 12,
+                _ => 0
+            };
+            WritePayloadBlocks<TRow, TRowAccess>(column, rows, width, ref writer);
+            return;
+        }
         if (column.PhysicalType is ParquetPhysicalType.FixedLenByteArray or ParquetPhysicalType.Int96 &&
             typeof(TRow) != typeof(byte[]))
         {

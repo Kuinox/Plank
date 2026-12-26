@@ -253,8 +253,8 @@ public sealed unsafe class DefaultParquetBufferPool : IParquetBufferPool, IDispo
     static int GetBucketLength(int bucketIndex)
         => 1 << (bucketIndex + MinimumBucketPower);
 
-    static int Align(int value, int alignment)
-        => checked((value + alignment - 1) & -alignment);
+    internal static int Align(int value, int alignment)
+        => checked((value + (alignment - 1)) & -alignment);
 
     sealed class Bucket
     {

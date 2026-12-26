@@ -45,6 +45,8 @@ struct BufferWriter : IDisposable
         if (count > segment.Buffer.Length - _currentSegmentWritten)
             throw new InvalidOperationException("Advance exceeds available buffer capacity.");
 
+        if (count > int.MaxValue - WrittenLength)
+            throw new NotSupportedException("Encoded buffer exceeds Int32.MaxValue bytes.");
         _currentSegmentWritten += count;
         segment.Written = _currentSegmentWritten;
         WrittenLength += count;
@@ -60,6 +62,22 @@ struct BufferWriter : IDisposable
         => _segments is not null;
 
     internal int WrittenLength { get; private set; }
+    internal readonly int ChunkSizeBytes => _chunkSizeBytes;
+
+    // Reset and Truncate can leave empty segments between live ones.
+    internal readonly bool TryReadSegment(ref int index, out ReadOnlySpan<byte> bytes)
+    {
+        while (index < _segmentCount)
+        {
+            ref readonly var segment = ref _segments![index++];
+            if (segment.Written == 0)
+                continue;
+            bytes = segment.Buffer.Span[..segment.Written];
+            return true;
+        }
+        bytes = default;
+        return false;
+    }
 
     internal bool TryGetSingleWrittenSpan(out ReadOnlySpan<byte> span)
     {
@@ -194,7 +212,8 @@ struct BufferWriter : IDisposable
         var remaining = source;
         while (remaining.Length > 0)
         {
-            var destination = GetSpan(remaining.Length);
+            // Unlike GetSpan(sizeHint), Write does not promise contiguous storage.
+            var destination = GetSpan();
             var toCopy = Math.Min(destination.Length, remaining.Length);
             remaining[..toCopy].CopyTo(destination);
             Advance(toCopy);
