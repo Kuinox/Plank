@@ -92,6 +92,32 @@ internal sealed class MergeFileTests
     }
 
     [Test]
+    public void ImportedBoundsWithoutExactnessFlagsAreNotMarkedExact()
+    {
+        // PyArrow file with the values "banana" and "cherry". Its footer bounds were shortened to "b" and "d", as
+        // the format allows, and is_min_value_exact/is_max_value_exact were left out.
+        var sourceBytes = Convert.FromBase64String(
+            "UEFSMRUEFSgVLEwVBBUAEgAAFEwGAAAAYmFuYW5hBgAAAGNoZXJyeRUGFQYVBlwVBBUAFQQVEBUAFQASHDYAKAZjaGVycnkYBmJhbmFuYRERAAAAAQMCFQQZLDUAGAZzY2hlbWEVAgAVDCUAGAF2JQBMHAAAABYEGRwZHCYAHBUMGTUABhAZGAF2FQIWBBaiARamASZQJggcNgAoAWQYAWIAGSwVBBUAFQIAFQAVEBUCADwWGBkGGQYAAAAWogEWBCYIFqYBACggcGFycXVldC1jcHAtYXJyb3cgdmVyc2lvbiAyNy4wLjAZHBwAAACYAAAAUEFSMQ==");
+        using var discovery = new Plank.Reading.Logical.ParquetReader();
+        discovery.Reset(new MemoryStream(sourceBytes));
+        var sourceStatistics = discovery.RowGroups[0].GetColumnMetadata(0).Statistics;
+        if (sourceStatistics.IsMinimumExact || sourceStatistics.IsMaximumExact)
+            throw new InvalidOperationException("Bounds without exactness flags must not be read as exact.");
+
+        using var destination = new MemoryParquetSource();
+        using var source = new MemoryReadSource(sourceBytes);
+        discovery.Schema.CreateMerger(source, destination).CloseFile();
+
+        using var merged = new Plank.Reading.Logical.ParquetReader();
+        merged.Reset(new MemoryStream(destination.ToArray()));
+        var statistics = merged.RowGroups[0].GetColumnMetadata(0).Statistics;
+        if (!statistics.Minimum.SequenceEqual("b"u8) || !statistics.Maximum.SequenceEqual("d"u8))
+            throw new InvalidOperationException("The merged file should keep the source bounds.");
+        if (statistics.IsMinimumExact || statistics.IsMaximumExact)
+            throw new InvalidOperationException("The merged file marks bounds as exact that the source did not.");
+    }
+
+    [Test]
     public async Task PreservesSortingColumnsForEachImportedRowGroup()
     {
         var schema = new ParquetSchema([
