@@ -100,8 +100,8 @@ internal readonly struct ColumnStatistics
         => new(null, null, nullCount, true);
 
     /// <summary>
-    /// Null count only, for columns whose values have no defined order: the number of distinct values was not
-    /// counted, so it is left out rather than written as 0.
+    /// Null count only, for columns whose values have no defined order or whose CLR type has no bounds (Guid): the
+    /// number of distinct values was not counted, so it is left out rather than written as 0.
     /// </summary>
     internal static ColumnStatistics NullCountOnly(long nullCount)
         => new(null, 0, null, 0, nullCount, true, distinctCountUnknown: true);
@@ -164,7 +164,7 @@ internal readonly struct ColumnStatistics
             return CreateByteArray(column, AsAnySpan<T, byte[]>(values), nullCount);
         if (typeof(T) == typeof(ReadOnlyMemory<byte>))
             return CreateMemory(column, AsAnySpan<T, ReadOnlyMemory<byte>>(values), nullCount);
-        return Empty(nullCount);
+        return NullCountOnly(nullCount);
     }
 
     internal static ColumnStatistics CreateWithReusableBinaryBuffers<T>(Column column, ReadOnlySpan<T> values,
@@ -268,7 +268,7 @@ internal readonly struct ColumnStatistics
         if (typeof(T) == typeof(double))
             return CreateNullableDouble(AsNullableSpan<T, double>(values));
 
-        return Empty(CountNulls(values));
+        return NullCountOnly(CountNulls(values));
     }
 
     internal static ColumnStatistics CreateOptionalWithReusableBinaryBuffers<T>(Column column,
