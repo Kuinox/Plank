@@ -46,6 +46,7 @@ readonly struct NestedColumnBufferEnumerable<T>
         ColumnReadBuffers<T> _buffers;
         bool _openedCursor;
         bool _checkedFirstEntry;
+        ulong _readRows;
 
         internal Enumerator(ParquetFileReader physicalReader, int rowGroupOrdinal, int columnOrdinal,
             LeafColumn definition, IParquetBufferPool bufferPool, ulong rowCount, ParquetPagePruner? pruner)
@@ -66,6 +67,7 @@ readonly struct NestedColumnBufferEnumerable<T>
             _buffers = default;
             _openedCursor = false;
             _checkedFirstEntry = false;
+            _readRows = 0;
             Current = default;
         }
 
@@ -106,6 +108,7 @@ readonly struct NestedColumnBufferEnumerable<T>
                                 $"Nested column '{_definition.Path}' starts with a non-zero repetition level.");
                         _checkedFirstEntry = true;
                     }
+                    _readRows += (uint)buffer.RowCount;
                     Current = buffer;
                     return true;
                 }
@@ -115,6 +118,10 @@ readonly struct NestedColumnBufferEnumerable<T>
                     $"for nested column '{_definition.Path}' cannot be decoded into pooled values of type '{typeof(T)}'.");
             }
 
+            // Levels with extra rows are handed out, but missing rows would shift this column against the others.
+            if (!_cursor.SkippedDataPage && _readRows < _rowCount)
+                throw new CorruptParquetException(
+                    $"Nested column '{_definition.Path}' has {_readRows} rows but row group {_rowGroupOrdinal} has {_rowCount} rows.");
             return false;
         }
 
@@ -127,6 +134,7 @@ readonly struct NestedColumnBufferEnumerable<T>
             _buffers.Dispose();
             _openedCursor = false;
             _checkedFirstEntry = false;
+            _readRows = 0;
             Current = default;
         }
     }
