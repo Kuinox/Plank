@@ -683,25 +683,7 @@ internal sealed class LogicalPageMetadataTests
         physical.Reset(new MemoryReadSource(bytes));
         var chunk = physical.Metadata.ColumnChunk(0, 0);
         var index = bytes.AsSpan(checked((int)chunk.OffsetIndexOffset), checked((int)chunk.OffsetIndexLength));
-        if (index[0] != 0x19 || index[1] != 0x3c)
-            throw new InvalidOperationException("Expected three page locations.");
-        var position = 2;
-        var offsets = new int[3];
-        var sizes = new int[3];
-        var rows = new int[3];
-        for (var i = 0; i < 3; i++)
-        {
-            if (index[position++] != 0x16) throw new InvalidOperationException("Unexpected offset field.");
-            offsets[i] = position;
-            while ((index[position++] & 0x80) != 0) { }
-            if (index[position++] != 0x15) throw new InvalidOperationException("Unexpected size field.");
-            sizes[i] = position;
-            while ((index[position++] & 0x80) != 0) { }
-            if (index[position++] != 0x16) throw new InvalidOperationException("Unexpected row field.");
-            rows[i] = position;
-            while ((index[position++] & 0x80) != 0) { }
-            if (index[position++] != 0) throw new InvalidOperationException("Unexpected location end.");
-        }
+        var (offsets, sizes, rows) = FindLocationFields(index);
         switch (defect)
         {
             case "first row": index[rows[0]] = 2; break;
@@ -713,6 +695,43 @@ internal sealed class LogicalPageMetadataTests
         using var reader = schema.CreateReader(new MemoryStream(bytes),
             pagePruner: static (in ParquetDataPageMetadata _) => true);
         Assert.Throws<CorruptParquetException>(() => ReadValues(reader.RowGroups[0].Column<int>(0)));
+    }
+
+    // An index entry can fit the column chunk and its neighbours and still describe another page than the one it
+    // points at. The page header shows it, so a selected page must match the size and rows the pruner was given.
+    [Test]
+    [Arguments(0, "indexed compressed size")]
+    [Arguments(1, "indexed row count")]
+    public void SelectedPageContradictingItsIndexEntryIsRejected(int selected, string expected)
+    {
+        var (schema, bytes) = CreateFile();
+        using var physical = new ParquetFileReader();
+        physical.Reset(new MemoryReadSource(bytes));
+        var chunk = physical.Metadata.ColumnChunk(0, 0);
+        var index = bytes.AsSpan(checked((int)chunk.OffsetIndexOffset), checked((int)chunk.OffsetIndexLength));
+        var rows = FindLocationFields(index).Rows;
+        if (selected == 0)
+        {
+            // Cut the first page to one value of four bytes; its entry keeps the old size but gets the new row count.
+            var header = bytes.AsSpan(checked((int)chunk.DataPageOffset));
+            if (!header[..13].SequenceEqual(new byte[]
+                    { 0x15, 0x06, 0x15, 0x10, 0x15, 0x10, 0x5c, 0x15, 0x04, 0x15, 0x00, 0x15, 0x04 }))
+                throw new InvalidOperationException("Expected a V2 page of two uncompressed INT32 values.");
+            header[3] = header[5] = 0x08;
+            header[8] = header[12] = 0x02;
+            index[rows[1]] = 0x02;
+        }
+        else
+        {
+            // The second page starts at row 2, not at row 3.
+            index[rows[1]] = 0x06;
+        }
+
+        using var reader = schema.CreateReader(new MemoryStream(bytes),
+            pagePruner: (in ParquetDataPageMetadata page) => page.PageOrdinal == selected);
+        var error = Assert.Throws<CorruptParquetException>(() => ReadValues(reader.RowGroups[0].Column<int>(0)));
+        if (!error.Message.Contains(expected, StringComparison.Ordinal))
+            throw new InvalidOperationException($"Rejected for another reason: {error.Message}");
     }
 
     [Test]
@@ -904,6 +923,31 @@ internal sealed class LogicalPageMetadataTests
         }
         if (!foundNullPage)
             throw new InvalidOperationException("The all-null fixture produced no null page.");
+    }
+
+    /// <summary>Positions of the offset, size and first row values of three page locations.</summary>
+    static (int[] Offsets, int[] Sizes, int[] Rows) FindLocationFields(ReadOnlySpan<byte> index)
+    {
+        if (index[0] != 0x19 || index[1] != 0x3c)
+            throw new InvalidOperationException("Expected three page locations.");
+        var position = 2;
+        var offsets = new int[3];
+        var sizes = new int[3];
+        var rows = new int[3];
+        for (var i = 0; i < 3; i++)
+        {
+            if (index[position++] != 0x16) throw new InvalidOperationException("Unexpected offset field.");
+            offsets[i] = position;
+            while ((index[position++] & 0x80) != 0) { }
+            if (index[position++] != 0x15) throw new InvalidOperationException("Unexpected size field.");
+            sizes[i] = position;
+            while ((index[position++] & 0x80) != 0) { }
+            if (index[position++] != 0x16) throw new InvalidOperationException("Unexpected row field.");
+            rows[i] = position;
+            while ((index[position++] & 0x80) != 0) { }
+            if (index[position++] != 0) throw new InvalidOperationException("Unexpected location end.");
+        }
+        return (offsets, sizes, rows);
     }
 
     static (ParquetSchema Schema, byte[] Bytes) CreateFile(bool writePageIndexes = true, int[]? values = null)
