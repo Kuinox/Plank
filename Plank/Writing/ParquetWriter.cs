@@ -19,6 +19,7 @@ public sealed class ParquetWriter : IDisposable
     string? _createdBy;
     ParquetKeyValueMetadata[] _keyValueMetadata;
     bool[]? _retainedInt96TimestampOrders;
+    bool[]? _retainedUndefinedOrders;
     internal readonly Column[] ColumnsByOrdinal;
     readonly PageStrategyContext[] _pageStrategyContextsByOrdinal;
     internal readonly ImmutableArray<ImmutableArray<string>> ColumnPathsByOrdinal;
@@ -292,6 +293,7 @@ public sealed class ParquetWriter : IDisposable
         var importedKeyValueMetadata = preserveMetadata
             ? MergeMetadata(metadata, _options.KeyValueMetadata)
             : _keyValueMetadata;
+        var undefinedOrders = ReadUndefinedOrders(metadata.FooterBytes);
         var fileOffsetBeforeImport = FileOffset;
         var metadataLengthBeforeImport = SerializedRowGroupsMetadata.WrittenLength;
         var rowGroupCountBeforeImport = _rowGroupCount;
@@ -303,7 +305,8 @@ public sealed class ParquetWriter : IDisposable
             using var copyBuffer = _options.BufferPool.Rent(64 * 1024);
             for (var rowGroupOrdinal = 0; rowGroupOrdinal < metadata.RowGroupCount; rowGroupOrdinal++)
                 if (metadata.RowGroups[rowGroupOrdinal].RowCount != 0)
-                    ImportRowGroup(source, reader.PhysicalReader, metadata, rowGroupOrdinal, copyBuffer.Span);
+                    ImportRowGroup(source, reader.PhysicalReader, metadata, rowGroupOrdinal, undefinedOrders,
+                        copyBuffer.Span);
         }
         catch
         {
@@ -502,6 +505,7 @@ public sealed class ParquetWriter : IDisposable
     void OpenFile(IParquetWriteSource destination)
     {
         _retainedInt96TimestampOrders = null;
+        _retainedUndefinedOrders = null;
         _destination = destination;
         _fileClosed = false;
         _rowGroupCount = 0;
@@ -538,6 +542,7 @@ public sealed class ParquetWriter : IDisposable
         MutationSchemaValidator.Validate(_schema, metadata);
         _ = ValidateImport(metadata, ColumnCount);
         _retainedInt96TimestampOrders = ReadInt96TimestampOrders(metadata.FooterBytes);
+        _retainedUndefinedOrders = ReadUndefinedOrders(metadata.FooterBytes);
 
         var appendLatest = appendOptions.AppendToLatestRowGroup && metadata.RowGroupCount > 0 &&
             metadata.RowGroups[metadata.RowGroupCount - 1].RowCount != 0;
@@ -569,7 +574,7 @@ public sealed class ParquetWriter : IDisposable
                 continue;
             nonEmptyRowGroupCount++;
             var relativeOffset = checked((int)(rowGroup.MetadataOffset - metadata.FooterOffset));
-            SerializedRowGroupsMetadata.Write(metadata.FooterBytes.Slice(relativeOffset, rowGroup.MetadataLength));
+            WriteRetainedRowGroup(metadata.FooterBytes.Slice(relativeOffset, rowGroup.MetadataLength));
             totalRowCount = checked(totalRowCount + checked((long)rowGroup.RowCount));
         }
 
@@ -680,7 +685,7 @@ public sealed class ParquetWriter : IDisposable
         if (_latestRowGroupMetadata is not { } metadata)
             return;
 
-        SerializedRowGroupsMetadata.Write(metadata);
+        WriteRetainedRowGroup(metadata);
         _rowGroupCount++;
         _totalRowCount = checked(_totalRowCount + _latestRowCount);
         _destination.SetLength(checked((ulong)_originalFooterOffset));
@@ -768,7 +773,8 @@ public sealed class ParquetWriter : IDisposable
     }
 
     void ImportRowGroup(IParquetReadSource source, Reading.Physical.ParquetFileReader physicalReader,
-        Reading.Physical.ParquetFileMetadata sourceMetadata, int rowGroupOrdinal, Span<byte> copyBuffer)
+        Reading.Physical.ParquetFileMetadata sourceMetadata, int rowGroupOrdinal, bool[]? undefinedOrders,
+        Span<byte> copyBuffer)
     {
         var rowGroup = sourceMetadata.RowGroups[rowGroupOrdinal];
         for (var columnOrdinal = 0; columnOrdinal < rowGroup.ColumnCount; columnOrdinal++)
@@ -812,8 +818,10 @@ public sealed class ParquetWriter : IDisposable
                     WriteBytes(bloomFilter.Bitset);
                 }
             }
-            // The destination always declares TYPE_ORDER; that order cannot carry an INT96 ColumnIndex.
-            if (sourceChunk.ColumnIndexLength != 0 && ColumnsByOrdinal[columnOrdinal].PhysicalType != ParquetPhysicalType.Int96)
+            // The destination always declares TYPE_ORDER; that order cannot carry an INT96 ColumnIndex, nor one
+            // whose order the source did not define.
+            if (sourceChunk.ColumnIndexLength != 0 && ColumnsByOrdinal[columnOrdinal].PhysicalType != ParquetPhysicalType.Int96
+                && undefinedOrders?[columnOrdinal] != true)
             {
                 importedChunk.ColumnIndexOffset = FileOffset;
                 importedChunk.ColumnIndexLength = sourceChunk.ColumnIndexLength;
@@ -835,7 +843,8 @@ public sealed class ParquetWriter : IDisposable
         }
 
         ParquetMetadataThriftWriter.WriteImportedRowGroup(ref SerializedRowGroupsMetadata, ColumnsByOrdinal,
-            ColumnPathsByOrdinal.AsSpan(), OpenRowGroupColumnMetadata, sourceMetadata, rowGroupOrdinal, rowGroup.RowCount);
+            ColumnPathsByOrdinal.AsSpan(), OpenRowGroupColumnMetadata, sourceMetadata, rowGroupOrdinal, rowGroup.RowCount,
+            undefinedOrders);
         _rowGroupCount++;
         _totalRowCount = checked(_totalRowCount + checked((long)rowGroup.RowCount));
     }
@@ -908,6 +917,53 @@ public sealed class ParquetWriter : IDisposable
             return orders;
         }
         return null;
+    }
+
+    // The columns whose bounds have no usable meaning because the source has no TYPE_ORDER for them. Without
+    // column_orders the format leaves min_value, max_value and the ColumnIndex undefined.
+    bool[]? ReadUndefinedOrders(ReadOnlySpan<byte> footer)
+    {
+        var undefined = new bool[ColumnCount];
+        Array.Fill(undefined, true);
+        var reader = new CompactProtocolReader(footer);
+        reader.BeginRootStruct();
+        while (reader.TryReadFieldHeader(out var id, out var type, out var inlineBool))
+        {
+            if (id != 7) // FileMetaData.column_orders
+            {
+                reader.Skip(type, inlineBool);
+                continue;
+            }
+
+            if (type != CompactProtocolType.List)
+                return undefined;
+            var (count, elementType) = reader.ReadListHeader(type);
+            if (count != (uint)ColumnCount || elementType != CompactProtocolType.Struct)
+                return undefined;
+            for (var columnOrdinal = 0; columnOrdinal < ColumnCount; columnOrdinal++)
+            {
+                reader.BeginStruct(elementType);
+                while (reader.TryReadFieldHeader(out var order, out var orderType, out var orderBool))
+                {
+                    // INT96_TIMESTAMP_ORDER (3) is retained when appending; see ReadInt96TimestampOrders.
+                    if (order == 1 || order == 3 &&
+                        ColumnsByOrdinal[columnOrdinal].PhysicalType == ParquetPhysicalType.Int96)
+                        undefined[columnOrdinal] = false;
+                    reader.Skip(orderType, orderBool);
+                }
+            }
+            return Array.IndexOf(undefined, true) < 0 ? null : undefined;
+        }
+        return undefined;
+    }
+
+    void WriteRetainedRowGroup(ReadOnlySpan<byte> rowGroup)
+    {
+        if (_retainedUndefinedOrders is { } undefinedOrders)
+            ParquetMetadataThriftWriter.WriteRowGroupWithoutBounds(ref SerializedRowGroupsMetadata, rowGroup,
+                undefinedOrders);
+        else
+            SerializedRowGroupsMetadata.Write(rowGroup);
     }
 
     void WriteFileFooter()
