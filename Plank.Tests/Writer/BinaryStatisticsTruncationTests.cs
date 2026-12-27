@@ -69,6 +69,31 @@ internal sealed class BinaryStatisticsTruncationTests
     }
 
     [Test]
+    [Arguments("JSON")]
+    [Arguments("ENUM")]
+    public void JsonAndEnumBoundsUseCompleteUtf8Scalars(string logicalType)
+    {
+        var schema = new ParquetSchema([ColumnDefinition.RequiredLeaf("value", ParquetPhysicalType.ByteArray,
+            logicalType: logicalType == "JSON" ? new LogicalType.Json() : new LogicalType.Enum())]);
+        // The quote puts the limit in the middle of a two-byte character.
+        var file = Write([System.Text.Encoding.UTF8.GetBytes('"' + new string('é', 3000) + '"')], schema);
+
+        using var reader = schema.CreateReader(new MemoryStream(file, writable: false));
+        var metadata = reader.RowGroups[0].GetColumnMetadata(0);
+        AssertUtf8Bounds(metadata.Statistics);
+        using var pages = metadata.OpenPages();
+        AssertUtf8Bounds(pages[0].Statistics);
+
+        static void AssertUtf8Bounds(Plank.Reading.Logical.ParquetStatistics statistics)
+        {
+            var prefix = '"' + new string('é', 2046);
+            var utf8 = new System.Text.UTF8Encoding(false, true);
+            if (utf8.GetString(statistics.Minimum) != prefix + 'é' || utf8.GetString(statistics.Maximum) != prefix + 'ê')
+                throw new InvalidOperationException("The shortened bounds must be complete UTF-8 characters.");
+        }
+    }
+
+    [Test]
     public void FixedLengthBoundsKeepTheirDeclaredWidth()
     {
         const int width = 5000;

@@ -820,6 +820,10 @@ static class ParquetMetadataThriftWriter
     internal static bool CanTruncateBinaryBounds(Column? column)
         => column?.PhysicalType == ParquetPhysicalType.ByteArray && column.LogicalType is not LogicalType.Decimal;
 
+    // A shortened bound must still be a valid value of the logical type, so UTF-8 text is cut between code points.
+    internal static bool HasUtf8Bounds(Column? column)
+        => column?.LogicalType is LogicalType.String or LogicalType.Enum or LogicalType.Json;
+
     static void WriteStatistics(ref CompactWriter writer, int fieldId, in ColumnStatistics statistics, Column? column)
     {
         if (!statistics.HasStatistics)
@@ -845,7 +849,7 @@ static class ParquetMetadataThriftWriter
         if (statistics.ValueKind == ColumnStatistics.ColumnStatisticsValueKind.Binary && CanTruncateBinaryBounds(column))
         {
             Span<byte> scratch = stackalloc byte[ColumnStatistics.MaxBinaryBoundLength];
-            statistics.GetTruncatedBinaryBounds(scratch, column?.LogicalType is LogicalType.String,
+            statistics.GetTruncatedBinaryBounds(scratch, HasUtf8Bounds(column),
                 out var min, out var max, out var minExact, out var maxExact);
             writer.WriteFieldBinary(5, max);
             writer.WriteFieldBinary(6, min);

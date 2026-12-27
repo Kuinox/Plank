@@ -365,7 +365,7 @@ public sealed class RowGroupWriter
         {
             ParquetMetadataThriftWriter.WriteColumnIndex(ref _columnIndexBuffer, statistics, nullPages,
                 truncateBinary: ParquetMetadataThriftWriter.CanTruncateBinaryBounds(column),
-                utf8: column.LogicalType is LogicalType.String);
+                utf8: ParquetMetadataThriftWriter.HasUtf8Bounds(column));
             metadata.ColumnIndexOffset = _writer.FileOffset;
             metadata.ColumnIndexLength = checked((uint)_columnIndexBuffer.WrittenLength);
             _writer.WriteBuffer(ref _columnIndexBuffer);
