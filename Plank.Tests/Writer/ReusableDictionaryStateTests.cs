@@ -108,6 +108,33 @@ internal sealed class ReusableDictionaryStateTests
                 throw new InvalidOperationException($"Grown zero-capacity state lost index {i}.");
     }
 
+    // Four index bits run out at the 16th value, as the default 24 bits do at the 16,777,216th. That value's tag is odd
+    // with offset 0, so an overflowed lookup reads index -1, and even with offset 16, so it finds no match.
+    [Test]
+    [Arguments(0)]
+    [Arguments(16)]
+    public void IndexesOutgrowingTheirInitialBitsRemainFindable(int offset)
+    {
+        var state = new ReusableDictionaryState<int>(minimumIndexBits: 4);
+        for (var reset = 0; reset < 2; reset++)
+        {
+            state.Reset(0, useMap: true);
+            for (var i = 0; i < 1_024; i++)
+            {
+                if (state.GetOrAddIndex(i * 17 + offset) != i)
+                    throw new InvalidOperationException($"Value {i} received the wrong insertion index.");
+                if (state.GetOrAddIndex(i * 17 + offset) != i)
+                    throw new InvalidOperationException($"Value {i} was not found after insertion.");
+            }
+
+            for (var i = 0; i < 1_024; i++)
+                if (state.GetOrAddIndex(i * 17 + offset) != i)
+                    throw new InvalidOperationException($"Index {i} was not preserved after growth.");
+            if (state.Count != 1_024)
+                throw new InvalidOperationException($"Expected 1,024 distinct values, got {state.Count}.");
+        }
+    }
+
     [Test]
     public void EnableMapAfterSortedPopulationPreservesIndexes()
     {

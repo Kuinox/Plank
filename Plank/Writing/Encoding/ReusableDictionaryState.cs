@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
@@ -7,13 +8,14 @@ namespace Plank.Writing.Encoding;
 /// <summary>
 /// Reusable dictionary that maps T → insertion-order index (0, 1, 2, ...).
 /// Backed by a packed ultra-sparse linear-probing hash table:
-///   - Each slot is a single uint: top 8 bits = fingerprint tag, low 24 bits = (index+1). Zero = empty.
+///   - Each slot is a single uint: low bits = (index+1), remaining top bits = fingerprint tag. Zero = empty.
+///     The index gets 24 bits, and more once the table can hold more values than that.
 ///   - 25% load factor keeps average probe distance ~1.17 → almost always 1–2 reads per lookup.
 ///   - Touched-slot list: Reset only zeroes occupied slots instead of clearing the full table.
 /// Hash function: wyhash (raw bytes for ROM&lt;byte&gt;/byte[],
 ///                         GetHashCode() for value types).
 /// </summary>
-sealed class ReusableDictionaryState<T>
+sealed class ReusableDictionaryState<T>(int minimumIndexBits = 24)
     where T : notnull
 {
     T[] _values = [];
@@ -21,12 +23,13 @@ sealed class ReusableDictionaryState<T>
     bool _mapEnabled;
     int _initialUniqueCapacity;
 
-    // Packed table: entry = (tag << 24) | (index+1), 0 = empty.
-    // tag = (hash >> 24) | 0x80 so all occupied entries have bit7 of top byte set.
+    // Packed table: entry = tag | (index+1), 0 = empty.
+    // tag = the hash bits above _indexMask, with the top bit set in all occupied entries.
     uint[] _table = [];
     int[] _touched = [];   // indices into _table that were written since last clear
     int _touchedCount;
     int _threshold;        // grow table when _count reaches this
+    uint _indexMask;       // entry bits that hold index+1; covers _threshold
 
     public bool IsMapEnabled => _mapEnabled;
     public int Count => _count;
@@ -104,7 +107,8 @@ sealed class ReusableDictionaryState<T>
             throw new InvalidOperationException("Dictionary map is not enabled.");
 
         var hash = HashKey(value);
-        var tag = (uint)((hash >> 24) | 0x80);
+        var indexMask = _indexMask;
+        var tag = GetTag(hash, indexMask);
         var table = _table;
         var mask = table.Length - 1;
         var slot = hash & mask;
@@ -114,9 +118,11 @@ sealed class ReusableDictionaryState<T>
             if (entry == 0)
                 return AddNewIndex(value, tag, slot);
 
-            if (entry >> 24 == tag)
+            // Equal tags cancel out and leave only index+1.
+            var indexPlusOne = entry ^ tag;
+            if (indexPlusOne <= indexMask)
             {
-                var existingIndex = (int)(entry & 0x00FFFFFFu) - 1;
+                var existingIndex = (int)indexPlusOne - 1;
                 if (KeysEqual(_values[existingIndex], value))
                     return existingIndex;
             }
@@ -137,7 +143,7 @@ sealed class ReusableDictionaryState<T>
         var index = _count;
         _values[index] = value;
         _count++;
-        _table[slot] = (tag << 24) | (uint)(index + 1);
+        _table[slot] = tag | (uint)(index + 1);
         _touched[_touchedCount++] = slot;
         return index;
     }
@@ -150,14 +156,14 @@ sealed class ReusableDictionaryState<T>
     {
         var table = _table;
         var hash = HashKey(value);
-        var tag = (uint)((hash >> 24) | 0x80);
+        var tag = GetTag(hash, _indexMask);
         var mask = table.Length - 1;
         var slot = hash & mask;
 
         while (table[slot] != 0)
             slot = (slot + 1) & mask;
 
-        table[slot] = (tag << 24) | (uint)(index + 1);
+        table[slot] = tag | (uint)(index + 1);
         _touched[_touchedCount++] = slot;
     }
 
@@ -174,7 +180,7 @@ sealed class ReusableDictionaryState<T>
     {
         var newSize = Math.Max(32, _table.Length << 1);
         var newTable = new uint[newSize];
-        _threshold = checked((int)(newSize * 0.25f));
+        SetThreshold(newSize);
         var newTouched = new int[_threshold];
         EnsureValueCapacity(_threshold);
         var mask = newSize - 1;
@@ -182,11 +188,11 @@ sealed class ReusableDictionaryState<T>
         for (var i = 0; i < _count; i++)
         {
             var hash = HashKey(_values[i]);
-            var tag = (uint)((hash >> 24) | 0x80);
+            var tag = GetTag(hash, _indexMask);
             var slot = hash & mask;
             while (newTable[slot] != 0)
                 slot = (slot + 1) & mask;
-            newTable[slot] = (tag << 24) | (uint)(i + 1);
+            newTable[slot] = tag | (uint)(i + 1);
             newTouched[touchedCount++] = slot;
         }
 
@@ -198,11 +204,23 @@ sealed class ReusableDictionaryState<T>
     void ResizeToEmpty(int slotLength)
     {
         _table = new uint[slotLength];
-        _threshold = checked((int)(slotLength * 0.25f));
+        SetThreshold(slotLength);
         _touched = new int[_threshold];
         EnsureValueCapacity(_threshold);
         _touchedCount = 0;
     }
+
+    void SetThreshold(int slotLength)
+    {
+        _threshold = checked((int)(slotLength * 0.25f));
+        // The largest index+1 is _threshold. An index that spilled into the tag would no longer be found.
+        _indexMask = Math.Max((1u << minimumIndexBits) - 1,
+            BitOperations.RoundUpToPowerOf2((uint)_threshold + 1) - 1);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static uint GetTag(int hash, uint indexMask)
+        => ((uint)hash | 0x80000000u) & ~indexMask;
 
     void EnsureValueCapacity(int required)
     {
