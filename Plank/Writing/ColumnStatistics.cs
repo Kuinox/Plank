@@ -1118,7 +1118,6 @@ internal readonly struct ColumnStatistics
                 max = value;
         }
 
-        CanonicalizeSignedZeroBounds(values, ref min, ref max);
         return true;
     }
 
@@ -1155,7 +1154,6 @@ internal readonly struct ColumnStatistics
                 max = value;
         }
 
-        CanonicalizeSignedZeroBounds(values, ref min, ref max);
         return true;
     }
 
@@ -1204,7 +1202,6 @@ internal readonly struct ColumnStatistics
                 max = value;
         }
 
-        CanonicalizeSignedZeroBounds(values, ref min, ref max);
         return true;
     }
 
@@ -1253,7 +1250,6 @@ internal readonly struct ColumnStatistics
                 max = value;
         }
 
-        CanonicalizeSignedZeroBounds(values, ref min, ref max);
         return true;
     }
 
@@ -1287,8 +1283,6 @@ internal readonly struct ColumnStatistics
                 max = value;
         }
 
-        if (hasValue)
-            CanonicalizeSignedZeroBounds(values, ref min, ref max);
         return hasValue;
     }
 
@@ -1347,66 +1341,6 @@ internal readonly struct ColumnStatistics
         => value > other || value == 0 && other == 0 &&
             BitConverter.DoubleToInt64Bits(value) > BitConverter.DoubleToInt64Bits(other);
 
-    static void CanonicalizeSignedZeroBounds(ReadOnlySpan<float> values, ref float min, ref float max)
-    {
-        var canonicalizeMin = min == 0;
-        var canonicalizeMax = max == 0;
-        if (!canonicalizeMin && !canonicalizeMax)
-            return;
-
-        var hasNegativeZero = false;
-        var hasPositiveZero = false;
-        for (var i = 0; i < values.Length; i++)
-        {
-            var value = values[i];
-            if (value != 0)
-                continue;
-
-            if (BitConverter.SingleToInt32Bits(value) < 0)
-                hasNegativeZero = true;
-            else
-                hasPositiveZero = true;
-
-            if ((!canonicalizeMin || hasNegativeZero) && (!canonicalizeMax || hasPositiveZero))
-                break;
-        }
-
-        if (canonicalizeMin)
-            min = hasNegativeZero ? -0.0f : +0.0f;
-        if (canonicalizeMax)
-            max = hasPositiveZero ? +0.0f : -0.0f;
-    }
-
-    static void CanonicalizeSignedZeroBounds(ReadOnlySpan<double> values, ref double min, ref double max)
-    {
-        var canonicalizeMin = min == 0;
-        var canonicalizeMax = max == 0;
-        if (!canonicalizeMin && !canonicalizeMax)
-            return;
-
-        var hasNegativeZero = false;
-        var hasPositiveZero = false;
-        for (var i = 0; i < values.Length; i++)
-        {
-            var value = values[i];
-            if (value != 0)
-                continue;
-
-            if (BitConverter.DoubleToInt64Bits(value) < 0)
-                hasNegativeZero = true;
-            else
-                hasPositiveZero = true;
-
-            if ((!canonicalizeMin || hasNegativeZero) && (!canonicalizeMax || hasPositiveZero))
-                break;
-        }
-
-        if (canonicalizeMin)
-            min = hasNegativeZero ? -0.0d : +0.0d;
-        if (canonicalizeMax)
-            max = hasPositiveZero ? +0.0d : -0.0d;
-    }
-
     static bool TryGetDoubleMinMaxScalar(ReadOnlySpan<double> values, out double min, out double max,
         out long nanCount)
     {
@@ -1437,8 +1371,6 @@ internal readonly struct ColumnStatistics
                 max = value;
         }
 
-        if (hasValue)
-            CanonicalizeSignedZeroBounds(values, ref min, ref max);
         return hasValue;
     }
 
@@ -1509,17 +1441,18 @@ internal readonly struct ColumnStatistics
     internal static ColumnStatistics FromUInt64(ulong min, ulong max, long nullCount)
         => new(ColumnStatisticsValueKind.UInt64, unchecked((long)min), unchecked((long)max), nullCount, true);
 
+    // The format wants a zero minimum written as -0.0 and a zero maximum as +0.0, whatever the sign in the data.
     static ColumnStatistics FromFloat(float min, float max, long nullCount, long nanCount)
-        => new(ColumnStatisticsValueKind.Float, BitConverter.SingleToInt32Bits(min),
-            BitConverter.SingleToInt32Bits(max), nullCount, true, nanCount);
+        => new(ColumnStatisticsValueKind.Float, BitConverter.SingleToInt32Bits(min == 0 ? -0.0f : min),
+            BitConverter.SingleToInt32Bits(max == 0 ? +0.0f : max), nullCount, true, nanCount);
 
     internal static ColumnStatistics FromFloatAccumulation(float min, float max, long nullCount,
         long nanCount, bool hasValue)
         => hasValue ? FromFloat(min, max, nullCount, nanCount) : EmptyFloating(nullCount, nanCount);
 
     static ColumnStatistics FromDouble(double min, double max, long nullCount, long nanCount)
-        => new(ColumnStatisticsValueKind.Double, BitConverter.DoubleToInt64Bits(min),
-            BitConverter.DoubleToInt64Bits(max), nullCount, true, nanCount);
+        => new(ColumnStatisticsValueKind.Double, BitConverter.DoubleToInt64Bits(min == 0 ? -0.0d : min),
+            BitConverter.DoubleToInt64Bits(max == 0 ? +0.0d : max), nullCount, true, nanCount);
 
     internal static ColumnStatistics FromDoubleAccumulation(double min, double max, long nullCount,
         long nanCount, bool hasValue)

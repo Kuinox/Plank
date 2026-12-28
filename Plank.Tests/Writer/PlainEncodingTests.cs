@@ -232,6 +232,10 @@ internal sealed class PlainEncodingTests
                     if (values[i]!.Value > expectedMax)
                         expectedMax = values[i]!.Value;
                 }
+                if (expectedMin == 0)
+                    expectedMin = -0.0d;
+                if (expectedMax == 0)
+                    expectedMax = +0.0d;
                 if (!statistics.HasStatistics || statistics.NullCount != 0
                     || statistics.ValueKind != ColumnStatistics.ColumnStatisticsValueKind.Double
                     || statistics.MinBits != BitConverter.DoubleToInt64Bits(expectedMin)
