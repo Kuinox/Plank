@@ -169,6 +169,12 @@ public struct ParquetPageCursor : IDisposable
             throw new NotSupportedException("Pages larger than Int32.MaxValue are not supported.");
         var readData = ReadPage(owner, checked((long)(selected.Offset - _chunk.ChunkOffset)),
             checked((int)selected.CompressedSize), requireDataPage: true);
+        // The pruner chose this page by its indexed rows, which the header of a flat page confirms or contradicts.
+        // V1 headers do not count the rows of a repeated column.
+        if (readData && selected.RowCount is { } rowCount && CurrentHeader.ValueCount != rowCount &&
+            !owner.Metadata.ColumnSchema(_chunk.ColumnOrdinal).IsRepeated)
+            throw new CorruptParquetException(
+                $"Page at offset {selected.Offset} has {CurrentHeader.ValueCount} values, but its indexed row count is {rowCount}.");
         _pendingPageOrdinal = -1;
         return readData;
     }
@@ -215,6 +221,10 @@ public struct ParquetPageCursor : IDisposable
         if (boundedPageLength.HasValue && totalPageLength > boundedPageLength.Value)
             throw new CorruptParquetException(
                 $"Page size {totalPageLength} exceeds its indexed compressed size {boundedPageLength.Value}.");
+        // Only an index entry states the size of one page; the bound of a dictionary page is where the data starts.
+        if (requireDataPage && totalPageLength != boundedPageLength)
+            throw new CorruptParquetException(
+                $"Page size {totalPageLength} does not match its indexed compressed size {boundedPageLength}.");
         var payloadOffset = pageOffset + header.HeaderLength;
         if (header.CompressedPageSize > _chunkLength - payloadOffset)
             throw new CorruptParquetException(
