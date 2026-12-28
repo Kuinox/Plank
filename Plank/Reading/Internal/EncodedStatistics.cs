@@ -11,7 +11,7 @@ readonly struct EncodedStatistics
 
     internal EncodedStatistics(int minimumOffset, int minimumLength, int maximumOffset, int maximumLength,
         long nullCount, long distinctCount, bool hasMinimum, bool hasMaximum, bool hasNullCount,
-        bool hasDistinctCount, bool minimumExact, bool maximumExact)
+        bool hasDistinctCount, bool minimumExact, bool maximumExact, long nanCount = -1)
     {
         MinimumOffset = minimumOffset;
         MinimumLength = minimumLength;
@@ -19,6 +19,7 @@ readonly struct EncodedStatistics
         MaximumLength = maximumLength;
         NullCount = nullCount;
         DistinctCount = distinctCount;
+        NanCount = nanCount;
         Flags = (byte)(
             (hasMinimum ? HasMinimumFlag : 0) |
             (hasMaximum ? HasMaximumFlag : 0) |
@@ -40,6 +41,9 @@ readonly struct EncodedStatistics
 
     internal long DistinctCount { get; }
 
+    // Negative when the file does not say how many values are NaN.
+    internal long NanCount { get; }
+
     internal byte Flags { get; }
 
     internal bool HasMinimum
@@ -54,6 +58,9 @@ readonly struct EncodedStatistics
     internal bool HasDistinctCount
         => (Flags & HasDistinctCountFlag) != 0;
 
+    internal bool HasNanCount
+        => NanCount >= 0;
+
     internal bool IsMinimumExact
         => HasMinimum && (Flags & MinimumExactFlag) != 0;
 
@@ -61,5 +68,5 @@ readonly struct EncodedStatistics
         => HasMaximum && (Flags & MaximumExactFlag) != 0;
 
     internal bool HasValues
-        => HasMinimum || HasMaximum || HasNullCount || HasDistinctCount;
+        => HasMinimum || HasMaximum || HasNullCount || HasDistinctCount || HasNanCount;
 }

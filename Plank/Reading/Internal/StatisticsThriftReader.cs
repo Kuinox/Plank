@@ -10,6 +10,7 @@ static class StatisticsThriftReader
         var maximumLength = 0;
         var nullCount = 0L;
         var distinctCount = 0L;
+        var nanCount = -1L;
         var hasMinimum = false;
         var hasMaximum = false;
         var hasNullCount = false;
@@ -59,6 +60,9 @@ static class StatisticsThriftReader
                 case 8:
                     minimumExact = reader.ReadBool(type, inlineBool);
                     break;
+                case 9:
+                    nanCount = reader.ReadI64(type);
+                    break;
                 default:
                     reader.Skip(type, inlineBool);
                     break;
@@ -67,6 +71,6 @@ static class StatisticsThriftReader
 
         return new EncodedStatistics(minimumOffset, minimumLength, maximumOffset, maximumLength,
             nullCount, distinctCount, hasMinimum, hasMaximum, hasNullCount, hasDistinctCount,
-            minimumExact, maximumExact);
+            minimumExact, maximumExact, nanCount);
     }
 }
