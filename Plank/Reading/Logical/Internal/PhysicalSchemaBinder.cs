@@ -9,10 +9,14 @@ namespace Plank.Reading.Logical.Internal;
 
 static class PhysicalSchemaBinder
 {
+    // Path bytes any file may use, see ValidatePathSizes. Far above real schemas: 160,000 columns of 100 bytes each.
+    const uint MaxPathBytesWithoutRows = 16 << 20;
+
     internal static ParquetSchema BuildSchema(PhysicalFileMetadata metadata)
     {
         if (metadata.SchemaNodeCount == 0)
             throw new CorruptParquetException("File metadata is missing schema.");
+        ValidatePathSizes(metadata);
 
         var root = metadata.SchemaNodes[0];
         var definitions = ImmutableArray.CreateBuilder<ColumnDefinition>(root.ChildCount);
@@ -33,6 +37,28 @@ static class PhysicalSchemaBinder
                 : $"Parquet schema is not valid: {error}");
 
         return schema;
+    }
+
+    /// <summary>Rejects schemas whose leaf paths would take far more memory than the file.</summary>
+    /// <remarks>
+    /// The logical schema stores the whole path of every leaf, while the file stores each group name once, so a small
+    /// file can ask for gigabytes with a deep schema or a long group name. Every row group repeats the path of each of
+    /// its columns, though: the footer of a valid file with rows is at least as long as the paths, whatever their size.
+    /// </remarks>
+    static void ValidatePathSizes(PhysicalFileMetadata metadata)
+    {
+        var limit = Math.Max(MaxPathBytesWithoutRows, metadata.FooterLength);
+        var nodes = metadata.SchemaNodes;
+        var pathBytes = 0L;
+        foreach (var column in metadata.Columns)
+            // The root is not part of the path. Each segment has at least a length byte in path_in_schema.
+            for (var node = column.NodeOrdinal; nodes[node].ParentOrdinal >= 0; node = nodes[node].ParentOrdinal)
+            {
+                pathBytes += 1 + nodes[node].NameLength;
+                if (pathBytes > limit)
+                    throw new NotSupportedException(
+                        $"The column paths of the Parquet schema need more than {limit} bytes, which exceeds the supported size for a footer of {metadata.FooterLength} bytes.");
+            }
     }
 
     internal static InternalParquetFooter Bind(ParquetFileReader physicalReader, ParquetSchema fileSchema,
