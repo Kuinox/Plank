@@ -123,7 +123,7 @@ public sealed class ParquetReader : IDisposable
         var physicalMetadata = PhysicalReader.Metadata;
         var fileSchema = PhysicalSchemaBinder.BuildSchema(physicalMetadata);
         if (Options.Strict && _requestedSchema is not null)
-            ValidateRequestedSchema(_requestedSchema, fileSchema);
+            ValidateRequestedSchema(_requestedSchema, fileSchema, Options.BufferPool);
 
         var schema = _requestedSchema ?? fileSchema;
         var footer = PhysicalSchemaBinder.Bind(PhysicalReader, fileSchema, schema, previousFooter, Options.Strict,
@@ -200,46 +200,36 @@ public sealed class ParquetReader : IDisposable
         throw new ArgumentException("Column does not belong to this schema.", nameof(column));
     }
 
-    static void ValidateRequestedSchema(ParquetSchema requestedSchema, ParquetSchema fileSchema)
+    static void ValidateRequestedSchema(ParquetSchema requestedSchema, ParquetSchema fileSchema,
+        IParquetBufferPool bufferPool)
     {
-        var fileColumns = fileSchema.Columns;
-        var requestedColumns = requestedSchema.Columns;
-        for (var i = 0; i < requestedColumns.Length; i++)
+        var fileColumns = new LeafPathLookup(fileSchema.LeafPaths, bufferPool);
+        try
         {
-            var requestedColumn = requestedColumns[i];
-            var requestedPath = requestedSchema.LeafPaths[i];
-            var match = -1;
-            for (var fileOrdinal = 0; fileOrdinal < fileColumns.Length; fileOrdinal++)
+            var requestedColumns = requestedSchema.Columns;
+            for (var i = 0; i < requestedColumns.Length; i++)
             {
-                if (!PathEquals(fileSchema.LeafPaths[fileOrdinal], requestedPath))
-                    continue;
-                if (match >= 0)
+                var requestedColumn = requestedColumns[i];
+                var requestedPath = requestedSchema.LeafPaths[i];
+                var match = fileColumns.Find(requestedPath);
+                if (match == LeafPathLookup.Duplicate)
                     throw new CorruptParquetException(
                         $"File schema contains duplicate leaf path '{requestedColumn.Name}'.");
-                match = fileOrdinal;
+                if (match == LeafPathLookup.NotFound)
+                    throw new InvalidOperationException(
+                        $"Requested schema column '{requestedColumn.Name}' is not present in the file schema.");
+
+                ValidateRequestedColumn(requestedColumn, fileSchema.Columns[match]);
+                if (requestedPath.Length > 1 && requestedColumn.Options.Repetition == ParquetRepetition.Repeated &&
+                    !requestedSchema.NestedShapeMatches(i, fileSchema, match))
+                    throw new InvalidOperationException(
+                        $"Requested schema column '{requestedColumn.Name}' has a different nested structure or repetition than the file schema.");
             }
-
-            if (match < 0)
-                throw new InvalidOperationException(
-                    $"Requested schema column '{requestedColumn.Name}' is not present in the file schema.");
-
-            ValidateRequestedColumn(requestedColumn, fileColumns[match]);
-            if (requestedPath.Length > 1 && requestedColumn.Options.Repetition == ParquetRepetition.Repeated &&
-                !requestedSchema.NestedShapeMatches(i, fileSchema, match))
-                throw new InvalidOperationException(
-                    $"Requested schema column '{requestedColumn.Name}' has a different nested structure or repetition than the file schema.");
         }
-    }
-
-    static bool PathEquals(System.Collections.Immutable.ImmutableArray<string> left,
-        System.Collections.Immutable.ImmutableArray<string> right)
-    {
-        if (left.Length != right.Length)
-            return false;
-        for (var i = 0; i < left.Length; i++)
-            if (!string.Equals(left[i], right[i], StringComparison.Ordinal))
-                return false;
-        return true;
+        finally
+        {
+            fileColumns.Dispose();
+        }
     }
 
     static void ValidateRequestedColumn(Column requestedColumn, Column fileColumn)
