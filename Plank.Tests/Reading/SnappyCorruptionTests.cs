@@ -28,6 +28,51 @@ internal sealed class SnappyCorruptionTests
             ParquetDecompressor.DecompressInto(payload, CompressionKind.Snappy, destination));
     }
 
+    public static IEnumerable<Func<byte[]>> TruncatedTrailingElementBlocks()
+    {
+        // The literal lost a byte to an insertion, which leaves its last byte (0x05) as a copy tag without an offset.
+        yield return () => [0x04, 0x0c, 0x00, 0x01, 0x02, 0x03, 0x05];
+        // Complete blocks followed by the start of each kind of copy.
+        yield return () => [0x01, 0x00, 0x42, 0x01];
+        yield return () => [0x01, 0x00, 0x42, 0x02, 0x01];
+        yield return () => [0x01, 0x00, 0x42, 0x03, 0x01, 0x00, 0x00];
+        // Complete blocks followed by a long literal tag whose length is cut short.
+        yield return () => [0x01, 0x00, 0x42, 0xf0];
+        yield return () => [0x01, 0x00, 0x42, 0xfc, 0xff, 0xff, 0xff];
+        // The same after a copy, and after a literal with an explicit length byte.
+        yield return () => [0x08, 0x00, 0x42, 0x0d, 0x01, 0x02];
+        yield return () => [0x3d, 0xf0, 0x3c, .. new byte[61], 0x02, 0x01];
+    }
+
+    // Snappier stops once the output is full and says nothing about a last tag it could not finish reading.
+    [Test]
+    [MethodDataSource(nameof(TruncatedTrailingElementBlocks))]
+    public void TruncatedTrailingElementIsCorrupt(byte[] payload)
+    {
+        var destination = new byte[payload[0]];
+        Assert.Throws<CorruptParquetException>(() =>
+            ParquetDecompressor.DecompressInto(payload, CompressionKind.Snappy, destination));
+    }
+
+    // Literal data may look like an unfinished tag, so the last bytes alone do not decide.
+    [Test]
+    public void LiteralsEndingLikeTruncatedTagsStillDecode()
+    {
+        foreach (var length in new[] { 1, 4, 60, 61, 256, 257, 65536, 65537 })
+            foreach (var tag in new byte[] { 0x00, 0x01, 0x02, 0x03, 0xf0, 0xf4, 0xf8, 0xfc })
+            {
+                // Random data, so that Snappier stores it as literals and the block ends with the tail set here.
+                var expected = new byte[length];
+                new Random(length).NextBytes(expected);
+                expected.AsSpan(Math.Max(0, length - 4)).Fill(tag);
+                var destination = new byte[length];
+                ParquetDecompressor.DecompressInto(Snappier.Snappy.CompressToArray(expected), CompressionKind.Snappy,
+                    destination);
+                if (!destination.AsSpan().SequenceEqual(expected))
+                    throw new InvalidOperationException($"Snappy block of {length} bytes did not round-trip.");
+            }
+    }
+
     [Test]
     public void CompleteLiteralStillDecodes()
     {
