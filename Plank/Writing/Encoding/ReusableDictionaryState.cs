@@ -11,14 +11,21 @@ namespace Plank.Writing.Encoding;
 ///   - 25% load factor keeps average probe distance ~1.17 → almost always 1–2 reads per lookup.
 ///   - Touched-slot list: Reset only zeroes occupied slots instead of clearing the full table.
 /// Hash function: wyhash (raw bytes for ROM&lt;byte&gt;/byte[],
-///                         GetHashCode() for value types).
+///                         GetHashCode() for value types). int and long switch to a mixed hash when
+///                         their keys cluster; see MaximumUnmixedProbeLength.
 /// </summary>
 sealed class ReusableDictionaryState<T>
     where T : notnull
 {
+    // int and long hash to (nearly) themselves, which keeps neighboring values in neighboring slots: faster than a
+    // mixed hash for dense keys, but keys such as (a << 32) | b share a few slots and make every probe walk all of them.
+    // A random hash at 25% load practically never walks this far, so one longer insertion switches to the mixed hash.
+    const int MaximumUnmixedProbeLength = 32;
+
     T[] _values = [];
     int _count;
     bool _mapEnabled;
+    bool _mixHash;
     int _initialUniqueCapacity;
 
     // Packed table: entry = (tag << 24) | (index+1), 0 = empty.
@@ -30,6 +37,7 @@ sealed class ReusableDictionaryState<T>
 
     public bool IsMapEnabled => _mapEnabled;
     public int Count => _count;
+    internal bool UsesMixedHash => _mixHash;
 
     /// <summary>
     /// Clears the dictionary for reuse. Key equality is not configurable - <see cref="KeysEqual"/>
@@ -44,6 +52,7 @@ sealed class ReusableDictionaryState<T>
 
         _initialUniqueCapacity = initialUniqueCapacity;
         _count = 0;
+        _mixHash = false;
         _mapEnabled = useMap;
         if (!_mapEnabled)
         {
@@ -91,8 +100,7 @@ sealed class ReusableDictionaryState<T>
         else
             ClearTouched();
 
-        for (var i = 0; i < _count; i++)
-            InsertKnownNew(_values[i], i);
+        InsertAllValues();
 
         _mapEnabled = true;
     }
@@ -103,7 +111,7 @@ sealed class ReusableDictionaryState<T>
         if (!_mapEnabled)
             throw new InvalidOperationException("Dictionary map is not enabled.");
 
-        var hash = HashKey(value);
+        var hash = HashKey(value, _mixHash);
         var tag = (uint)((hash >> 24) | 0x80);
         var table = _table;
         var mask = table.Length - 1;
@@ -139,17 +147,43 @@ sealed class ReusableDictionaryState<T>
         _count++;
         _table[slot] = (tag << 24) | (uint)(index + 1);
         _touched[_touchedCount++] = slot;
+        if (CanMixHash && ((slot - HashKey(value, false)) & (_table.Length - 1)) > MaximumUnmixedProbeLength)
+        {
+            _mixHash = true;
+            ClearTouched();
+            InsertAllValues();
+        }
         return index;
+    }
+
+    bool CanMixHash
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get => (typeof(T) == typeof(int) || typeof(T) == typeof(long)) && !_mixHash;
+    }
+
+    // Inserts every value into an empty table, starting over with the mixed hash if the values cluster.
+    void InsertAllValues()
+    {
+        for (var i = 0; i < _count; i++)
+        {
+            if (InsertKnownNew(_values[i], i) <= MaximumUnmixedProbeLength || !CanMixHash)
+                continue;
+            _mixHash = true;
+            ClearTouched();
+            i = -1;
+        }
     }
 
     public ReadOnlySpan<T> AsSpan() => _values.AsSpan(0, _count);
 
     // Insert a value at a known index without checking for duplicates.
     // Caller guarantees the table has capacity (threshold not exceeded) and value is new.
-    void InsertKnownNew(T value, int index)
+    // Returns the number of occupied slots walked over.
+    int InsertKnownNew(T value, int index)
     {
         var table = _table;
-        var hash = HashKey(value);
+        var hash = HashKey(value, _mixHash);
         var tag = (uint)((hash >> 24) | 0x80);
         var mask = table.Length - 1;
         var slot = hash & mask;
@@ -159,6 +193,7 @@ sealed class ReusableDictionaryState<T>
 
         table[slot] = (tag << 24) | (uint)(index + 1);
         _touched[_touchedCount++] = slot;
+        return (slot - hash) & mask;
     }
 
     void ClearTouched()
@@ -181,7 +216,7 @@ sealed class ReusableDictionaryState<T>
         var touchedCount = 0;
         for (var i = 0; i < _count; i++)
         {
-            var hash = HashKey(_values[i]);
+            var hash = HashKey(_values[i], _mixHash);
             var tag = (uint)((hash >> 24) | 0x80);
             var slot = hash & mask;
             while (newTable[slot] != 0)
@@ -215,7 +250,7 @@ sealed class ReusableDictionaryState<T>
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static int HashKey(T key)
+    internal static int HashKey(T key, bool mixInteger)
     {
         if (typeof(T) == typeof(ReadOnlyMemory<byte>))
             return WyHashing.Hash(Unsafe.As<T, ReadOnlyMemory<byte>>(ref key).Span) & int.MaxValue;
@@ -254,6 +289,17 @@ sealed class ReusableDictionaryState<T>
             bits *= 0x45d9f3bu;
             bits ^= bits >> 16;
             return (int)(bits & (uint)int.MaxValue);
+        }
+        if ((typeof(T) == typeof(int) || typeof(T) == typeof(long)) && mixInteger)
+        {
+            var bits = typeof(T) == typeof(int) ? Unsafe.As<T, uint>(ref key) : Unsafe.As<T, ulong>(ref key);
+            // Murmur3 64-bit finalizer. A single multiplication still clusters composite keys.
+            bits ^= bits >> 33;
+            bits = unchecked(bits * 0xff51afd7ed558ccdUL);
+            bits ^= bits >> 33;
+            bits = unchecked(bits * 0xc4ceb9fe1a85ec53UL);
+            bits ^= bits >> 33;
+            return (int)(bits & int.MaxValue);
         }
         return key.GetHashCode() & int.MaxValue;
     }
