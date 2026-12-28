@@ -7,6 +7,10 @@ namespace Plank.Writing;
 
 sealed class LatestRowGroupValues
 {
+    // The footer can declare any number of rows, and the pages show only while reading whether they exist.
+    // Row groups up to this size are still read into an array of their final length.
+    const int InitialRowCapacity = 1 << 20;
+
     readonly Column[] _columns;
     readonly Array[] _values;
 
@@ -131,32 +135,50 @@ sealed class LatestRowGroupValues
 
     internal static T[] ReadFixed<T>(RowGroup rowGroup, int columnOrdinal)
     {
-        var result = new T[checked((int)rowGroup.RowCount)];
+        var rowCount = checked((int)rowGroup.RowCount);
+        var result = new T[Math.Min(rowCount, InitialRowCapacity)];
         var offset = 0;
         foreach (var buffer in rowGroup.Column<T>(columnOrdinal))
         {
+            EnsureCapacity(ref result, checked(offset + buffer.Count), rowCount);
             buffer.Values.CopyTo(result.AsSpan(offset));
-            offset = checked(offset + buffer.Count);
+            offset += buffer.Count;
         }
 
-        if (offset != result.Length)
-            throw new CorruptParquetException(
-                $"Column {columnOrdinal} ended after {offset} values; expected {result.Length}.");
+        ValidateRowCount(columnOrdinal, offset, rowCount);
         return result;
     }
 
     static byte[][] ReadBinary(RowGroup rowGroup, int columnOrdinal)
     {
-        var result = new byte[checked((int)rowGroup.RowCount)][];
+        var rowCount = checked((int)rowGroup.RowCount);
+        var result = new byte[Math.Min(rowCount, InitialRowCapacity)][];
         var offset = 0;
         foreach (var buffer in rowGroup.Column<byte>(columnOrdinal))
+        {
+            EnsureCapacity(ref result, checked(offset + buffer.Count), rowCount);
             for (var i = 0; i < buffer.Count; i++)
                 result[offset++] = buffer.IsNull(i) ? null! : buffer.GetValue(i).ToArray();
+        }
 
-        if (offset != result.Length)
-            throw new CorruptParquetException(
-                $"Column {columnOrdinal} ended after {offset} values; expected {result.Length}.");
+        ValidateRowCount(columnOrdinal, offset, rowCount);
         return result;
+    }
+
+    // Grows towards the declared row count as values arrive, so the array ends with exactly that length.
+    static void EnsureCapacity<T>(ref T[] values, int count, int rowCount)
+    {
+        if (count > rowCount)
+            throw new CorruptParquetException($"Column data exceeds the {rowCount} rows of its row group.");
+        if (count > values.Length)
+            Array.Resize(ref values, (int)Math.Min(rowCount, Math.Max(count, 2L * values.Length)));
+    }
+
+    static void ValidateRowCount(int columnOrdinal, int count, int rowCount)
+    {
+        if (count != rowCount)
+            throw new CorruptParquetException(
+                $"Column {columnOrdinal} ended after {count} values; expected {rowCount}.");
     }
 
     static T ConvertValue<T>(object? value, Column column)
